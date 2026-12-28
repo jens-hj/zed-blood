@@ -1,0 +1,49 @@
+[
+  {
+    "label": "blood run",
+    "command": "blood",
+    "args": ["run"],
+    "cwd": "$ZED_DIRNAME",
+    "tags": ["blood-main"]
+  },
+  {
+    "label": "blood run --release",
+    "command": "blood",
+    "args": ["run", "--release"],
+    "cwd": "$ZED_DIRNAME",
+    "tags": ["blood-main"]
+  },
+  {
+    "label": "blood test \"$ZED_CUSTOM_blood_test\"",
+    "command": "blood",
+    "args": ["test", "$ZED_FILENAME", "-k", "$ZED_CUSTOM_blood_test", "--exact"],
+    "cwd": "$ZED_DIRNAME",
+    "tags": ["blood-test", "blood-prop"]
+  },
+  {
+    "label": "blood test --release \"$ZED_CUSTOM_blood_test\"",
+    "command": "blood",
+    "args": ["test", "$ZED_FILENAME", "-k", "$ZED_CUSTOM_blood_test", "--exact", "--release"],
+    "cwd": "$ZED_DIRNAME",
+    "tags": ["blood-test"]
+  },
+  {
+    "label": "blood fuzz \"$ZED_CUSTOM_blood_test\"",
+    "command": "blood",
+    "args": ["test", "$ZED_FILENAME", "-k", "$ZED_CUSTOM_blood_test", "--exact", "--fuzz", "30s"],
+    "cwd": "$ZED_DIRNAME",
+    "tags": ["blood-prop"]
+  },
+  { "label": "blood test $ZED_FILENAME", "command": "blood", "args": ["test", "$ZED_FILENAME"], "cwd": "$ZED_DIRNAME" },
+  { "label": "blood test", "command": "blood", "args": ["test"], "cwd": "$ZED_WORKTREE_ROOT" },
+  { "label": "blood test --failed", "command": "blood", "args": ["test", "--failed"], "cwd": "$ZED_WORKTREE_ROOT" },
+  { "label": "blood check", "command": "blood", "args": ["check"], "cwd": "$ZED_WORKTREE_ROOT" },
+  { "label": "blood lint", "command": "blood", "args": ["lint"], "cwd": "$ZED_WORKTREE_ROOT" },
+  { "label": "blood lint --fix $ZED_FILENAME", "command": "blood", "args": ["lint", "--fix", "$ZED_FILENAME"], "cwd": "$ZED_DIRNAME" },
+  { "label": "blood build", "command": "blood", "args": ["build", "--release"], "cwd": "$ZED_DIRNAME" },
+  { "label": "blood bench $ZED_FILENAME", "command": "blood", "args": ["bench", "$ZED_FILENAME"], "cwd": "$ZED_DIRNAME" },
+  { "label": "blood profile", "command": "blood", "args": ["profile"], "cwd": "$ZED_DIRNAME" },
+  { "label": "blood show $ZED_SELECTED_TEXT", "command": "blood", "args": ["show", "--docs", "$ZED_SELECTED_TEXT"], "cwd": "$ZED_DIRNAME" },
+  { "label": "blood show --callers $ZED_SELECTED_TEXT", "command": "blood", "args": ["show", "--callers", "$ZED_SELECTED_TEXT"], "cwd": "$ZED_DIRNAME" },
+  { "label": "blood guide", "command": "blood", "args": ["guide"], "cwd": "$ZED_WORKTREE_ROOT" }
+]

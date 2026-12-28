@@ -1,0 +1,136 @@
+{
+  "Main": {
+    "prefix": "main",
+    "body": ["pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {", "    std.sys.Stdio.write_out(\"${1:Hello}\\n\")?$0", "}"],
+    "description": "Program entry point"
+  },
+  "Function": {
+    "prefix": "fn",
+    "body": ["fn ${1:name}($2)${3: -> ${4:u64}} {", "    $0", "}"],
+    "description": "Function"
+  },
+  "Public function": {
+    "prefix": "pubfn",
+    "body": ["/// ${1:What it does.}", "pub fn ${2:name}($3)${4: -> ${5:u64}} {", "    $0", "}"],
+    "description": "Documented public function"
+  },
+  "Failing function": {
+    "prefix": "fnfails",
+    "body": ["fn ${1:name}($2) -> ${3:u64} fails { ${4:NotFound} } {", "    $0", "}"],
+    "description": "Function with a `fails` row"
+  },
+  "Function with services": {
+    "prefix": "fnneeds",
+    "body": ["fn ${1:name}($2)${3: -> ${4:u64}} needs { ${5:std.sys.Fs} } {", "    $0", "}"],
+    "description": "Function with a `needs` row"
+  },
+  "Method": {
+    "prefix": "method",
+    "body": ["pub fn ${1:Type}.${2:name}(${3:self_}: ${1:Type}$4) -> ${5:u64} {", "    $0", "}"],
+    "description": "Function called on a value"
+  },
+  "Struct": {
+    "prefix": "struct",
+    "body": ["pub struct ${1:Name} {", "    pub ${2:field}: ${3:str}$0", "}"],
+    "description": "Struct"
+  },
+  "Enum": {
+    "prefix": "enum",
+    "body": ["@derive(${1:Eq})", "pub enum ${2:Name} {", "    ${3:First}", "    ${4:Second}$0", "}"],
+    "description": "Enum"
+  },
+  "Trait": {
+    "prefix": "trait",
+    "body": ["pub trait ${1:Name} {", "    fn ${2:op}(x: Self)${3: -> ${4:u64}};$0", "}"],
+    "description": "Trait"
+  },
+  "Impl": {
+    "prefix": "impl",
+    "body": ["impl ${1:Trait} for ${2:Type} {", "    $0", "}"],
+    "description": "Trait implementation"
+  },
+  "Service": {
+    "prefix": "service",
+    "body": [
+      "pub service ${1:Greeter} default ${1:Greeter}.Live {",
+      "    fn ${2:greet}(${3:name: str})${4: -> ${5:str}};",
+      "}",
+      "",
+      "pub layer ${1:Greeter}.Live: ${1:Greeter} {",
+      "    fn ${2:greet}(${3:name: str})${4: -> ${5:str}} {",
+      "        $0",
+      "    }",
+      "}"
+    ],
+    "description": "Service with its live layer"
+  },
+  "Layer": {
+    "prefix": "layer",
+    "body": ["pub layer ${1:Service}.${2:Memory}: ${1:Service} {", "    $0", "}"],
+    "description": "Layer implementing a service"
+  },
+  "Test": {
+    "prefix": "test",
+    "body": ["test \"${1:does the thing}\" {", "    assert $0", "}"],
+    "description": "Test"
+  },
+  "Test with layers": {
+    "prefix": "testprovide",
+    "body": ["test \"${1:does the thing}\" {", "    provide { ${2:std.sys.Clock.Fixed} } {", "        assert $0", "    }", "}"],
+    "description": "Test that provides its own layers"
+  },
+  "Property": {
+    "prefix": "prop",
+    "body": ["prop \"${1:holds for every input}\" (${2:n: u64}) {", "    assert $0", "}"],
+    "description": "Property checked over generated inputs"
+  },
+  "If let": {
+    "prefix": "ifis",
+    "body": ["if ${1:value} is .Some(${2:x}) {", "    $0", "}"],
+    "description": "Run when a pattern matches"
+  },
+  "Let else": {
+    "prefix": "letelse",
+    "body": ["let .Some(${1:x}) = ${2:value} else { ${3:return} }$0"],
+    "description": "Bind or leave"
+  },
+  "Match": {
+    "prefix": "match",
+    "body": ["match ${1:value} {", "    ${2:.Some(x)} => $3", "    ${4:_} => $0", "}"],
+    "description": "Match"
+  },
+  "Try catch": {
+    "prefix": "try",
+    "body": ["try {", "    $0", "} catch {", "    ${1:NotFound} => $2", "    _ => ?", "}"],
+    "description": "Handle some failures and pass on the rest"
+  },
+  "Stateful loop": {
+    "prefix": "loop",
+    "body": ["loop (${1:i}: ${2:u64} = ${3:0}) {", "    if ${1:i} >= ${4:n} { break ${1:i} }", "    $0", "    continue(${1:i} + 1)", "}"],
+    "description": "Loop that passes state to its next turn"
+  },
+  "Provide": {
+    "prefix": "provide",
+    "body": ["provide { ${1:std.mem.Arena} } {", "    $0", "}"],
+    "description": "Run a block with a layer"
+  },
+  "Derive": {
+    "prefix": "derive",
+    "body": ["@derive(${1:Eq, Show})$0"],
+    "description": "Derive trait implementations"
+  },
+  "CLI command": {
+    "prefix": "clicommand",
+    "body": [
+      "/// ${1:What it does.}",
+      "@derive(cli.Command)",
+      "pub struct ${2:Args} {",
+      "    @cli.Command(short: \"${3:n}\", help: \"${4:How many times}\", default: \"${5:1}\")",
+      "    ${6:count}: ${7:u64}",
+      "    @cli.Command(positional: true, help: \"${8:What to read}\")",
+      "    ${9:path}: str$0",
+      "}"
+    ],
+    "description": "Command line parsed by the `cli` package"
+  }
+}

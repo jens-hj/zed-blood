@@ -10,7 +10,6 @@ use zed_extension_api::{
 const REPOSITORY: &str = "anomalyco/blood";
 
 pub fn find(
-    configured: Option<String>,
     worktree: &Worktree,
     environment: &[(String, String)],
     settings: Option<&Value>,
@@ -24,10 +23,11 @@ pub fn find(
             .map(|(_, value)| value.as_str())
     };
     let home = get("HOME").or_else(|| get("USERPROFILE"));
+    let configured = settings.and_then(|s| s.get("toolchain")?.as_str());
     if let Some(path) = configured {
         return Ok(match (path.strip_prefix("~/"), home) {
             (Some(rest), Some(home)) => format!("{home}/{rest}"),
-            _ => path,
+            _ => path.into(),
         });
     }
     let installed = worktree
@@ -38,12 +38,15 @@ pub fn find(
         return Ok(path);
     }
     if flag(settings, "download") == Some(false) {
-        return Err("`blood` is not on PATH. Install it, or set `lsp.blood.binary.path`.".into());
+        return Err(
+            "`blood` is not on PATH. Install it, or set `lsp.blood.settings.toolchain`.".into(),
+        );
     }
     if let Some(path) = downloaded.as_ref().filter(|path| Path::new(path).is_file()) {
         return Ok(path.clone());
     }
-    let path = download(id, pinned(worktree))?;
+    let path = download(id, pinned(worktree))
+        .map_err(|e| format!("`blood` is not installed, and downloading it failed: {e}"))?;
     *downloaded = Some(path.clone());
     Ok(path)
 }
@@ -149,7 +152,8 @@ fn fetch(id: &LanguageServerId, pinned: Option<&str>) -> Result<String> {
         (Os::Windows, Architecture::X8664) => ("windows-x86_64.zip", DownloadedFileType::Zip),
         _ => {
             return Err(
-                "Blood has no toolchain for this platform; set `lsp.blood.binary.path`".into(),
+                "Blood has no toolchain for this platform; set `lsp.blood.settings.toolchain`"
+                    .into(),
             );
         }
     };

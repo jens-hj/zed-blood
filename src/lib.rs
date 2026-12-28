@@ -31,7 +31,10 @@ const SERVER: &[(&str, &str)] = &[
 ];
 
 struct Blood {
+    /// The toolchain downloaded in this session.
     toolchain: Option<String>,
+    /// The program in use when the shell would not find `blood` by itself.
+    off_path: Option<String>,
 }
 
 /// Absolute path of a file in the extension's working directory.
@@ -55,7 +58,10 @@ fn install_server() -> Result<String> {
 
 impl zed::Extension for Blood {
     fn new() -> Self {
-        Self { toolchain: None }
+        Self {
+            toolchain: None,
+            off_path: None,
+        }
     }
 
     fn language_server_command(
@@ -64,9 +70,10 @@ impl zed::Extension for Blood {
         worktree: &Worktree,
     ) -> Result<zed::Command> {
         let settings = LspSettings::for_worktree(id.as_ref(), worktree).unwrap_or_default();
-        let (path, arguments, overrides) = match settings.binary {
-            Some(binary) => (binary.path, binary.arguments, binary.env),
-            None => (None, None, None),
+        // With `binary.path` set, Zed runs that program itself and never asks here.
+        let (arguments, overrides) = match settings.binary {
+            Some(binary) => (binary.arguments, binary.env),
+            None => (None, None),
         };
         let mut environment = worktree.shell_env();
         if let Some(overrides) = overrides {
@@ -75,13 +82,13 @@ impl zed::Extension for Blood {
         }
 
         let blood = toolchain::find(
-            path,
             worktree,
             &environment,
             settings.settings.as_ref(),
             id,
             &mut self.toolchain,
         )?;
+        self.off_path = worktree.which("blood").is_none().then(|| blood.clone());
         let arguments = arguments.unwrap_or_else(|| vec!["lsp".into()]);
 
         // `"extras": false` runs the toolchain's server alone.
@@ -160,8 +167,10 @@ impl zed::Extension for Blood {
             .map(String::from)
             .into();
         args.push(output);
-        // Whatever names the program stays; what follows `--` is for the program itself.
-        args.extend(task.args.iter().skip(1).take_while(|a| *a != "--").cloned());
+        // Whatever names the program stays; what follows `--` is for the program itself. Zed quotes the arguments
+        // of a build step, but not those of a task, which may bring quotes of their own.
+        let named = task.args.iter().skip(1).take_while(|a| *a != "--");
+        args.extend(named.map(|a| a.trim_matches('"').to_owned()));
         Some(DebugScenario {
             label,
             // GDB does not run on Apple silicon.
@@ -175,8 +184,10 @@ impl zed::Extension for Blood {
                     locator_name: Some(locator),
                     template: TaskTemplate {
                         label: "blood build --dev --symbols".into(),
+                        command: self.off_path.clone().unwrap_or(task.command),
                         args,
-                        ..task
+                        env: task.env,
+                        cwd: task.cwd,
                     },
                 },
             )),

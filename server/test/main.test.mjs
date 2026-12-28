@@ -120,6 +120,14 @@ test('fills in what the native server lacks', async () => {
   await assert.rejects(s.ask('textDocument/rename', 1, 3, { newName: 'let' }), /not a valid name/)
 })
 
+test('formats only the lines asked for', async () => {
+  const s = await open('namespace a\nfn f() {\na()\nb()\nc()\n}\n')
+  const line = (n, m = n) => s.ask('textDocument/rangeFormatting', 0, 0, { range: { start: { line: n, character: 0 }, end: { line: m, character: 1 } }, options: { tabSize: 4, insertSpaces: true } })
+  assert.deepEqual((await line(3)).map(e => e.newText), ['    b()\n'])
+  assert.deepEqual((await line(3, 4)).map(e => e.newText), ['    b()\n', '    c()\n'])
+  assert.deepEqual(await line(0), [])
+})
+
 test('restarts a crashed native server and hands it the open files', async () => {
   const s = await open('namespace a\n')
   s.change([insert(1, 0, 'CRASH')])

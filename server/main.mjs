@@ -111,6 +111,7 @@ async function initialize(params) {
       signatureHelpProvider: { triggerCharacters: ['(', ','] },
       inlayHintProvider: true,
       documentFormattingProvider: true,
+      documentRangeFormattingProvider: true,
       codeActionProvider: { codeActionKinds: ['quickfix', 'refactor.rewrite'] },
       renameProvider: { prepareProvider: true },
       ...theirs,
@@ -523,15 +524,13 @@ const HANDLERS = {
   },
 
   async 'textDocument/formatting'(params) {
-    const theirs = await ask('documentFormattingProvider', 'textDocument/formatting', params)
-    if (theirs) return theirs
-    const here = await at(params)
-    if (!here || !settings.format) return null
-    const { text } = here.file
-    const unit = params.options?.insertSpaces === false ? 4 : (params.options?.tabSize ?? 4)
-    const next = format(text, ' '.repeat(unit))
-    const table = lines(here.file)
-    return next === null || next === text ? null : lineEdits(text, next).map(([s, e, newText]) => ({ range: table.range(s, e), newText }))
+    return (await ask('documentFormattingProvider', 'textDocument/formatting', params)) ?? formatted(params, () => true)
+  },
+
+  async 'textDocument/rangeFormatting'(params) {
+    const { start, end } = params.range
+    const touches = r => r.start.line <= end.line && (r.end.line > start.line || (r.end.line === start.line && r.end.character > 0))
+    return (await ask('documentRangeFormattingProvider', 'textDocument/rangeFormatting', params)) ?? formatted(params, touches)
   },
 
   async 'textDocument/codeAction'(params) {
@@ -564,6 +563,18 @@ const HANDLERS = {
     if (!ok) throw fail((stderr || stdout).trim().split('\n').at(-1) || '`blood lint --fix` failed')
     return null
   },
+}
+
+/** The edits that format a document, one per run of changed lines, of which `keep` picks some. */
+async function formatted(params, keep) {
+  const here = await at(params)
+  if (!here || !settings.format) return null
+  const { text } = here.file
+  const unit = params.options?.insertSpaces === false ? 4 : (params.options?.tabSize ?? 4)
+  const next = format(text, ' '.repeat(unit))
+  if (next === null || next === text) return null
+  const table = lines(here.file)
+  return lineEdits(text, next).map(([s, e, newText]) => ({ range: table.range(s, e), newText })).filter(e => keep(e.range))
 }
 
 /** Splits same-named identifiers we could not place into uses and strangers, by asking the compiler where each is defined. */

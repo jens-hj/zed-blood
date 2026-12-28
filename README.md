@@ -2,4 +2,104 @@
 
 # zed-blood
 
-Created in [T3 Code](https://t3.codes).
+[Blood](https://github.com/anomalyco/blood) for [Zed](https://zed.dev), in one extension.
+
+- **Highlighting** for the whole language, including code inside `"${...}"`. Tagged strings such as ``sql"..."`` and ``html"..."`` are highlighted as the language they hold.
+- **Completion** of fields, methods, variants, match patterns, struct fields, types, services, layers and manifest keys, with signatures and docs. Names from other namespaces are inserted fully qualified.
+- **Errors** from the compiler as you type, and `blood lint` findings when you save.
+- **Quick fixes**: extend `needs` or `fails`, add missing arms or fields, correct a misspelled name, convert a number, pass with `mut`, and more. `blood lint --fix` is offered where it applies.
+- **Navigation**: definition, type definition, implementations, references, symbols, outline, and hover for locals and fields too.
+- **Rename** across the workspace. It refuses when it finds a use it cannot place, instead of guessing.
+- **Inlay hints** for types and argument names, and signature help.
+- **Formatting**: indentation, trailing space and blank lines. What is inside a line stays as you wrote it.
+- **Run buttons** next to `main`, tests, props and benchmarks, and tasks for the other `blood` commands.
+- **Debugging**: set a breakpoint and choose `debug: blood run` next to `main`.
+- **Snippets**, bracket matching, text objects and folding.
+
+## Install
+
+The extension is not in Zed's extension list yet.
+
+**With Nix**, build it and copy it into Zed, then run `zed: reload extensions`:
+
+```sh
+nix run github:jens-hj/zed-blood      # or `nix run .` in a clone
+```
+
+**Without Nix**, clone this repository, run `zed: install dev extension` in Zed and pick the clone. This needs Rust from [rustup](https://rustup.rs).
+
+## Requirements
+
+| For | You need |
+| --- | --- |
+| Editing | Nothing. Zed's own Node runs the language server. Without a `blood` on your machine, the extension downloads one. |
+| Tasks and run buttons | `blood` on the `PATH` of your login shell |
+| Running, testing, building | Clang 16 or newer, and `lld` |
+| Debugging | GDB on Linux. It shows locals and struct fields. macOS uses LLDB, which can step and show the stack but not Blood values. |
+
+The extension looks for `blood` in this order: the `toolchain` setting, `PATH`, `$BLOOD_HOME/bin`, `~/.blood/bin`, and last a download from Blood's GitHub releases. A download follows the `toolchain:` that your manifest asks for.
+
+## Settings
+
+All of them are optional. These are the defaults, except for `toolchain`:
+
+```json
+{
+  "lsp": {
+    "blood": {
+      "settings": {
+        "toolchain": "~/.blood/bin/blood",
+        "download": true,
+        "lint": true,
+        "format": true,
+        "inlay_hints": { "types": true, "arguments": true },
+        "extras": true
+      }
+    }
+  }
+}
+```
+
+- `toolchain`: the `blood` program to use.
+- `download`: whether to fetch a toolchain when there is none.
+- `extras`: set it to `false` to run the toolchain's own `blood lsp` alone.
+
+Zed itself shows inlay hints and formats on save only when you ask for it:
+
+```json
+{
+  "inlay_hints": { "enabled": true },
+  "languages": { "Blood": { "format_on_save": "on" } }
+}
+```
+
+With `"format_on_save": "modifications"`, only the lines you changed are formatted.
+
+Use `toolchain`, not Zed's `lsp.blood.binary.path`. Zed runs the latter by itself, without this extension's language server.
+
+## How it works
+
+`blood lsp` reports errors and answers some requests, but it has no completion, references, rename or formatting, and goes quiet while the program has errors. The language server in [`server/`](server) runs in front of it. It passes on what `blood lsp` answers and fills in the rest from its own index of your workspace and the standard library. When a later Blood release answers more, those answers win.
+
+| Path | Holds |
+| --- | --- |
+| `grammar/` | The Tree-sitter grammar, from [anomalyco/tree-sitter-blood](https://github.com/anomalyco/tree-sitter-blood) with tagged strings added |
+| `languages/blood/` | Queries, tasks and editor settings |
+| `server/` | The language server: plain JavaScript without dependencies |
+| `src/` | The extension itself: finds the toolchain, starts the server, sets up debugging |
+
+## Development
+
+`nix develop` gives you Rust, Node and Tree-sitter.
+
+```sh
+node --test 'server/test/*.test.mjs'
+cargo test
+cd grammar && tree-sitter test
+```
+
+`extension.toml` pins the grammar to a commit of this repository. After changing `grammar/`, commit it, then put the new hash in `rev`.
+
+## License
+
+MIT. The grammar is Anomaly's work, under its own [MIT license](grammar/LICENSE).

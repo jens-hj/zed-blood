@@ -48,7 +48,14 @@
   { "label": "blood lint --fix $ZED_FILENAME", "command": "blood", "args": ["lint", "--fix", "\"$ZED_FILENAME\""], "cwd": "$ZED_DIRNAME" },
   { "label": "blood build", "command": "blood", "args": ["build", "--release"], "cwd": "$ZED_DIRNAME" },
   { "label": "blood bench $ZED_FILENAME", "command": "blood", "args": ["bench", "\"$ZED_FILENAME\""], "cwd": "$ZED_DIRNAME" },
-  { "label": "blood profile", "command": "blood", "args": ["profile"], "cwd": "$ZED_DIRNAME" },
+  {
+    "label": "blood bench $ZED_CUSTOM_blood_bench",
+    "command": "blood",
+    "args": ["bench", "\"$ZED_FILENAME\"", "-k", "$ZED_CUSTOM_blood_bench"],
+    "cwd": "$ZED_DIRNAME",
+    "tags": ["blood-bench"]
+  },
+  { "label": "blood profile $ZED_SELECTED_TEXT", "command": "blood", "args": ["profile", "$$ZED_SELECTED_TEXT"], "cwd": "$ZED_DIRNAME" },
   { "label": "blood show $ZED_SELECTED_TEXT", "command": "blood", "args": ["show", "--docs", "$$ZED_SELECTED_TEXT"], "cwd": "$ZED_DIRNAME" },
   { "label": "blood show --callers $ZED_SELECTED_TEXT", "command": "blood", "args": ["show", "--callers", "$$ZED_SELECTED_TEXT"], "cwd": "$ZED_DIRNAME" },
   { "label": "blood guide", "command": "blood", "args": ["guide"], "cwd": "$ZED_WORKTREE_ROOT" }

@@ -6,6 +6,14 @@
   (#eq? @run "main")
   (#set! tag blood-main))
 
+; pub fn bench_...
+((fn_item
+  name: (identifier) @run @blood_bench
+  .
+  parameters: (parameters))
+  (#match? @blood_bench "^bench_")
+  (#set! tag blood-bench))
+
 ; test "..." and prop "...": only plain names, since `-k` matches the text literally. Zed pastes the name into
 ; a shell command, where `$` and backticks inside quotes would run.
 ((test_item

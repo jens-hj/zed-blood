@@ -91,6 +91,16 @@
 
 ;;; Paths and members; the sections below refine the ones with a clearer role.
 (member_expr property: [(identifier) (raw_identifier)] @property)
+((member_expr property: (identifier) @type)
+  (#match? @type "^[A-Z]"))
+((member_expr property: (identifier) @constant)
+  (#match? @constant "^[A-Z][A-Z0-9_]+$"))
+;;; What stands before a capitalized name is its namespace: `std.sys` in `std.sys.Stdio`.
+((member_expr
+  object: (member_expr property: (identifier) @variable)
+  property: (identifier) @_name)
+  (#match? @_name "^[A-Z]")
+  (#match? @variable "^[a-z_]"))
 ((path_segment (identifier) @type)
   (#match? @type "^[A-Z]"))
 ((path_segment (identifier) @constant)

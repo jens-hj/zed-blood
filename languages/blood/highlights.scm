@@ -89,6 +89,27 @@
 ;;; captures so type paths, declarations, and fields retain their role color.
 (raw_identifier) @variable
 
+;;; Paths and members; the sections below refine the ones with a clearer role.
+(member_expr property: [(identifier) (raw_identifier)] @property)
+((path_segment (identifier) @type)
+  (#match? @type "^[A-Z]"))
+((path_segment (identifier) @constant)
+  (#match? @constant "^[A-Z][A-Z0-9_]+$"))
+((brace_list (identifier) @type)
+  (#match? @type "^[A-Z]"))
+
+;;; Declared names
+(struct_item [(identifier) (raw_identifier)] @type)
+(enum_item [(identifier) (raw_identifier)] @type)
+(type_item [(identifier) (raw_identifier)] @type)
+(trait_item [(identifier) (raw_identifier)] @type)
+(service_item [(identifier) (raw_identifier)] @type)
+(layer_item [(identifier) (raw_identifier)] @type)
+(bundle_item [(identifier) (raw_identifier)] @type)
+(const_item [(identifier) (raw_identifier)] @constant)
+((fn_item (identifier) @type)
+  (#match? @type "^[A-Z]"))
+
 ;;; Types
 (type_path) @type
 (type_parameter name: [(identifier) (raw_identifier)] @type)
@@ -118,7 +139,6 @@
   function: (member_expr property: (identifier) @function.method.call))
 
 ;;; Members, fields, parameters
-(member_expr property: [(identifier) (raw_identifier)] @property)
 (field name: [(identifier) (raw_identifier)] @property)
 (field_initializer name: [(identifier) (raw_identifier)] @property)
 (parameter name: [(identifier) (raw_identifier)] @variable.parameter)

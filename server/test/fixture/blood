@@ -1,0 +1,36 @@
+#!/usr/bin/env node
+// Plays the part of the toolchain in main.test.mjs. Logs what it is told to $BLOOD_LOG.
+import fs from 'node:fs'
+import { Connection } from '../../rpc.mjs'
+
+const [command, ...args] = process.argv.slice(2)
+const note = x => fs.appendFileSync(process.env.BLOOD_LOG, JSON.stringify(x) + '\n')
+
+if (command === 'lint') {
+  const text = fs.readFileSync(args.at(-1), 'utf8')
+  if (args[0] === '--fix') fs.writeFileSync(args.at(-1), text.replace('unused', '_unused'))
+  else {
+    const at = text.indexOf('unused')
+    const findings = at < 0 ? [] : [{ rule: 'unused_binding', severity: 'warning', message: 'never read', suggestion: 'drop it', fixable: true, span: { file: args.at(-1), byte_lo: Buffer.byteLength(text.slice(0, at)), byte_hi: Buffer.byteLength(text.slice(0, at)) + 6 } }]
+    console.log(JSON.stringify({ findings }))
+  }
+} else if (command === 'show') {
+  console.log(`fn ${args.at(-1)}()\n\nAdds an item at the end.`)
+} else if (command === 'lsp') {
+  note({ start: process.pid })
+  const editor = new Connection(process.stdin, process.stdout, m => {
+    if (m.method === 'initialize') return editor.send({ id: m.id, result: { serverInfo: { name: 'stub', version: '9' }, capabilities: { hoverProvider: true, textDocumentSync: 1 } } })
+    if (m.method === 'textDocument/hover') return editor.send({ id: m.id, result: { contents: 'native hover' } })
+    if (m.method === 'shutdown') return editor.send({ id: m.id, result: null })
+    if (m.method === 'exit') process.exit(0)
+    const text = m.params?.textDocument?.text ?? m.params?.contentChanges?.[0]?.text
+    if (text === undefined) return
+    note({ method: m.method, text })
+    if (text.includes('CRASH')) process.exit(3)
+    const line = text.split('\n').findIndex(l => l.includes('bad'))
+    editor.notify('textDocument/publishDiagnostics', {
+      uri: m.params.textDocument.uri,
+      diagnostics: line < 0 ? [] : [{ range: { start: { line, character: 0 }, end: { line, character: 3 } }, severity: 1, code: 'unbound_name', message: 'rejected unbound_name: bad is not bound' }],
+    })
+  })
+}

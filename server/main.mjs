@@ -183,7 +183,10 @@ function flush(doc) {
 
 function onNotification(method, params) {
   if (method === 'exit') return quit(0)
-  if (method === 'initialized') return watch()
+  if (method === 'initialized') {
+    watch()
+    return checkPath()
+  }
   if (method === '$/cancelRequest' || method === '$/setTrace') return
   if (method === 'workspace/didChangeConfiguration') {
     configure(params.settings)
@@ -234,6 +237,21 @@ function watch() {
   editor.request('client/registerCapability', {
     registrations: [{ id: 'blood-files', method: 'workspace/didChangeWatchedFiles', registerOptions: { watchers: [{ globPattern: '**/*.blood' }] } }],
   })
+}
+
+/** Tasks run in the user's shell, which may not find the `blood` in use here. Says so once, not on every start. */
+function checkPath() {
+  if (!path.isAbsolute(bin) || !fs.existsSync(bin)) return
+  const dirs = (process.env.PATH ?? '').split(path.delimiter)
+  if (dirs.some(d => d && fs.existsSync(path.join(d, path.basename(bin))))) return
+  const told = path.join(path.dirname(fileURLToPath(import.meta.url)), '.told-about-path')
+  if (fs.existsSync(told)) return
+  try {
+    fs.writeFileSync(told, '')
+  } catch {
+    return
+  }
+  editor.notify('window/showMessage', { type: 2, message: `Blood: running, testing and building from Zed needs \`blood\` on your PATH. Add ${path.dirname(bin)} to it.` })
 }
 
 async function onDisk(changes) {

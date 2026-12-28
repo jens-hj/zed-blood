@@ -15,7 +15,7 @@ afterEach(async () => {
   for (const f of cleanup.splice(0)) await f()
 })
 
-async function open(text, { blood = path.join(here, 'fixture/blood'), options = {} } = {}) {
+async function open(text, { blood = path.join(here, 'fixture/blood'), options = {}, onPath = true } = {}) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'blood-lsp-')))
   const log = path.join(dir, 'log')
   const file = path.join(dir, 'main.blood')
@@ -23,7 +23,7 @@ async function open(text, { blood = path.join(here, 'fixture/blood'), options = 
   fs.writeFileSync(file, text)
   const child = spawn(process.execPath, [path.join(here, '../main.mjs'), '--blood', blood], {
     stdio: ['pipe', 'pipe', 'inherit'],
-    env: { ...process.env, BLOOD_LOG: log, BLOOD_HOME: path.join(here, 'fixture') },
+    env: { ...process.env, BLOOD_LOG: log, BLOOD_HOME: path.join(here, 'fixture'), PATH: onPath ? path.dirname(blood) + path.delimiter + process.env.PATH : path.dirname(process.execPath) },
   })
   const exited = new Promise(r => child.on('exit', r))
   cleanup.push(() => (child.kill(), exited), () => fs.rmSync(dir, { recursive: true }))
@@ -135,6 +135,17 @@ test('works without a toolchain, and says so once', async () => {
   assert.match(message, /ENOENT/)
   assert.match((await s.ask('textDocument/hover', 1, 5)).contents.value, /n: u64/)
   assert.equal(s.seen.filter(m => m.method === 'window/showMessage').length, 1)
+})
+
+test('mentions a toolchain the shell cannot find, once', async () => {
+  const told = path.join(here, '../.told-about-path')
+  fs.rmSync(told, { force: true })
+  cleanup.push(() => fs.rmSync(told, { force: true }))
+  const first = await open('namespace a\n', { onPath: false })
+  assert.match((await first.until(m => m.method === 'window/showMessage')).message, /on your PATH/)
+  const second = await open('namespace a\n', { onPath: false })
+  await second.ask('textDocument/hover', 0, 3)
+  assert.ok(!second.seen.some(m => m.method === 'window/showMessage'))
 })
 
 test('leaves with the editor and takes the native server along', async () => {

@@ -1,0 +1,111 @@
+================================================================================
+Tagged string with a postfix call
+================================================================================
+
+fn f() { for x in sql"SELECT $id // no".all<T>()? { } }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (fn_item
+    (identifier)
+    (parameters)
+    (block
+      (statement
+        (for_expr
+          (primary
+            (path
+              (path_segment
+                (identifier))))
+          (question_expr
+            (generic_call_expr
+              (member_expr
+                (tagged_string
+                  (primary
+                    (path
+                      (path_segment
+                        (identifier))))
+                  (string
+                    (string_content)
+                    (interpolation_name)
+                    (string_content)))
+                (identifier))
+              (type_arguments
+                (type_path
+                  (type_segment
+                    (identifier))))))
+          (block))))))
+
+================================================================================
+Detached string stays a separate list element
+================================================================================
+
+const A: X = [a "b"]
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (const_item
+    (identifier)
+    (type_path
+      (type_segment
+        (identifier)))
+    (primary
+      (list_expr
+        (primary
+          (path
+            (path_segment
+              (identifier))))
+        (primary
+          (string
+            (string_content)))))))
+
+================================================================================
+Block string with quotes, comment markers and holes
+================================================================================
+
+const A: str = """
+    say "hi" // $name \n ${1}
+    """
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (const_item
+    (identifier)
+    (scalar_type)
+    (primary
+      (block_string
+        (string_content)
+        (interpolation_name)
+        (string_content)
+        (escape_sequence)
+        (string_content)
+        (interpolation_expression
+          (primary
+            (number)))
+        (string_content)))))
+
+================================================================================
+Tagged block string with a dotted tag
+================================================================================
+
+const A: X = html.strict"""<b>""</b>"""
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (const_item
+    (identifier)
+    (type_path
+      (type_segment
+        (identifier)))
+    (tagged_string
+      (member_expr
+        (primary
+          (path
+            (path_segment
+              (identifier))))
+        (identifier))
+      (block_string
+        (string_content)))))

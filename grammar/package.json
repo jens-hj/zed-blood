@@ -1,0 +1,31 @@
+{
+  "name": "tree-sitter-blood",
+  "version": "0.1.0",
+  "description": "Blood grammar for tree-sitter",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/anomalyco/blood.git",
+    "directory": "editors/tree-sitter"
+  },
+  "keywords": [
+    "incremental",
+    "parsing",
+    "tree-sitter",
+    "blood"
+  ],
+  "files": [
+    "grammar.js",
+    "src"
+  ],
+  "tree-sitter": [
+    {
+      "scope": "source.blood",
+      "file-types": [
+        "blood"
+      ],
+      "highlights": "../languages/blood/highlights.scm",
+      "indents": "../languages/blood/indents.scm"
+    }
+  ]
+}

@@ -41,3 +41,10 @@ test('offers the functions an impl lacks', () => {
   const a = codeActions(ws, file, offset, offset, []).find(a => a.title.includes('missing function'))
   assert.match(applyEdits(file.text, a.edits), /fn two\(x: S\) \{\}\n {4}fn one\(x: Self\) -> u64 \{\n {4}\}\n\}\n$/)
 })
+
+test('offers one way to add arms, not two', () => {
+  const { ws, file } = project(`${SHOP}\nfn f(s: Status) {\n    match s {\n        .Open => {}\n    }\n}\n`)
+  const s = file.text.lastIndexOf('match')
+  const list = codeActions(ws, file, s, s, [{ code: 'non_exhaustive_match', message: 'no arm matches `Paid`, `Refunded`', s, e: s + 5, raw: {} }])
+  assert.equal(list.filter(a => /arm/.test(a.title)).length, 1)
+})

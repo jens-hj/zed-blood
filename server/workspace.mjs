@@ -190,6 +190,11 @@ export class Workspace {
       seen.add(d.short)
       out.push(d)
     }
+    // `Status.parse(text: str)` belongs to the type but is not called on a value.
+    const takesSelf = d => {
+      const p = d.params[0]?.type
+      return !!p && (p.p === 'Self' || this.head(p, d) === head)
+    }
     const fromModule = (module, fits) => {
       for (const d of byOwner.get(module) ?? []) if (d.kind === 'fn' && fits(d.params[0]?.type, d)) add(d)
     }
@@ -199,16 +204,16 @@ export class Workspace {
       if (bytes) fromModule('std.bytes', p => p?.slice?.p === 'u8')
     } else if (head in MODULES) {
       for (const m of MODULES[head]) fromModule(m, p => p?.p === head)
-    } else for (const d of byOwner.get(head) ?? []) add(d)
+    } else for (const d of byOwner.get(head) ?? []) if (takesSelf(d)) add(d)
     if (/^[uif]\d+$/.test(head)) fromModule(`std.${head}`, p => p?.p === head)
     for (const imp of implsOf.get(head) ?? []) {
       const trait = this.resolve(imp.trait, imp.std ? imp.owner : imp.ns)
-      if (trait) for (const d of byOwner.get(trait.q) ?? []) add(d)
+      if (trait) for (const d of byOwner.get(trait.q) ?? []) if (takesSelf(d)) add(d)
     }
     const type = byQ.get(head)
     for (const name of type?.derives ?? []) {
       const trait = this.resolve(name, type.ns)
-      if (trait?.kind === 'trait') for (const d of byOwner.get(trait.q) ?? []) add(d)
+      if (trait?.kind === 'trait') for (const d of byOwner.get(trait.q) ?? []) if (takesSelf(d)) add(d)
     }
     // `Vec`, arrays and `buf` lend themselves as slices.
     if (head === 'std.Vec' || head === 'buf') {

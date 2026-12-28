@@ -16,6 +16,10 @@ test('fields and methods of a value', () => {
   has(items, 'sku', 'qty', 'total')
   assert.ok(!names(items).includes('push'))
 })
+test('functions of a type that do not take it are no methods', () => {
+  const items = labels(`${SHOP}\nfn Line.parse(text: str) -> Line { load(1) }\nfn f(line: Line) { line.‸ }`)
+  assert.ok(!names(items).includes('parse'))
+})
 test('methods of a generic container', () => has(inBody('v.‸'), 'push', 'len', 'get_view'))
 test('through a call chain', () => has(inBody('v[0].‸'), 'sku', 'total'))
 test('a call inserts placeholders and argument modes', () => {

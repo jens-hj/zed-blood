@@ -15,7 +15,8 @@ import { indentAt } from './text.mjs'
 export function codeActions(ws, file, s, e, diagnostics) {
   const out = []
   const add = (title, edits, extra = {}) => {
-    if (edits?.length && !out.some(a => a.title === title)) out.push({ title, edits, kind: 'quickfix', ...extra })
+    const same = a => a.title === title || (extra.kind && JSON.stringify(a.edits) === JSON.stringify(edits))
+    if (edits?.length && !out.some(same)) out.push({ title, edits, kind: 'quickfix', ...extra })
   }
   for (const d of diagnostics) {
     if (d.fixable) out.push({ title: `Apply the \`${d.code}\` fix (blood lint --fix)`, lintFix: true, kind: 'quickfix', diagnostic: d.raw })

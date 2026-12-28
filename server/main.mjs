@@ -151,7 +151,7 @@ function configure(options) {
 
 function onDown(reason, retrying) {
   log(`${reason}${retrying ? '; restarting' : ''}`, 1)
-  if (!retrying && !exiting) editor.notify('window/showMessage', { type: 1, message: `Blood: ${reason}. Completion and navigation still work; diagnostics do not.` })
+  if (!retrying && !exiting) editor.notify('window/showMessage', { type: 1, message: `${reason}. Completion and navigation still work; diagnostics do not.` })
 }
 
 /** Hands a fresh native server every open document. */
@@ -252,7 +252,7 @@ function checkPath() {
   } catch {
     return
   }
-  editor.notify('window/showMessage', { type: 2, message: `Blood: running, testing and building from Zed needs \`blood\` on your PATH. Add ${path.dirname(bin)} to it.` })
+  editor.notify('window/showMessage', { type: 2, message: `Running, testing and building from Zed needs \`blood\` on your PATH. Add ${path.dirname(bin)} to it.` })
 }
 
 async function onDisk(changes) {

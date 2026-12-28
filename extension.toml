@@ -1,0 +1,22 @@
+id = "blood"
+name = "Blood"
+description = "Blood language support: highlighting, completion, navigation, rename, quick fixes, inlay hints, formatting, tests, tasks and debugging."
+version = "0.1.0"
+schema_version = 1
+authors = ["Jens"]
+repository = "https://github.com/jens-hj/zed-blood"
+snippets = ["./snippets/blood.json"]
+
+[grammars.blood]
+repository = "https://github.com/jens-hj/zed-blood"
+rev = "2e9568a40b6c5f17c38a5f1a137c53d255e66d15"
+path = "grammar"
+
+[language_servers.blood]
+name = "Blood"
+languages = ["Blood"]
+
+[language_servers.blood.language_ids]
+"Blood" = "blood"
+
+[debug_locators.blood]

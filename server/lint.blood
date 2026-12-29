@@ -302,9 +302,9 @@ priv fn clip(f: RawFinding, s: u64, code: str) -> (Span, bool) {
 }
 
 /// Where a run of word characters that starts at `i` ends.
-priv fn word_end(b: [u8], i: u64) -> u64 {
+priv fn word_ends(b: [u8], i: u64) -> u64 {
     let e = i
-    while e < b.len() && is_word(b[e]) { e += 1 }
+    while e < b.len() && can_be_in_word(b[e]) { e += 1 }
     e
 }
 
@@ -321,7 +321,7 @@ priv fn bound_name(code: str) -> Option<Span> {
     let s = spaces_end(b, 3)
     if s == 3 { return .None }
     if code[s..].starts_with("mut") && spaces_end(b, s + 3) > s + 3 { s = spaces_end(b, s + 3) }
-    let e = word_end(b, if code[s..].starts_with("r#") { s + 2 } else { s })
+    let e = word_ends(b, if code[s..].starts_with("r#") { s + 2 } else { s })
     if e > s { .Some(Span { s, e }) } else { .None }
 }
 
@@ -330,7 +330,7 @@ priv fn quoted_word(message: str) -> Option<str> {
     let b: [u8] = message
     for i in 0..b.len() {
         if b[i] != '`' { continue }
-        let e = word_end(b, i + 1)
+        let e = word_ends(b, i + 1)
         if e > i + 1 && e < b.len() && b[e] == '`' { return .Some(message[i + 1..e].clone()) }
     }
     .None
@@ -340,11 +340,11 @@ priv fn whole_word(code: str, name: str) -> Option<Span> {
     let b: [u8] = code
     let i: u64 = 0
     while i < b.len() {
-        if !is_word(b[i]) {
+        if !can_be_in_word(b[i]) {
             i += 1
             continue
         }
-        let e = word_end(b, i)
+        let e = word_ends(b, i)
         if code[i..e] == name { return .Some(Span { s: i, e }) }
         i = e
     }
@@ -373,7 +373,7 @@ priv fn unused_entry(f: RawFinding, d: Decl, text: str) -> Option<Span> {
     let open = std.text.find_sub_in(f.message, 0, f.message.len(), "{ ")? + 2
     let message: [u8] = f.message
     let stop = open
-    while stop < message.len() && (is_word(message[stop]) || message[stop] == '.') { stop += 1 }
+    while stop < message.len() && (can_be_in_word(message[stop]) || message[stop] == '.') { stop += 1 }
     let (_, name) = split_name(f.message[open..stop])
     if name.is_empty() { return .None }
     let b: [u8] = text
@@ -381,7 +381,7 @@ priv fn unused_entry(f: RawFinding, d: Decl, text: str) -> Option<Span> {
     while i > 0 && b[i - 1] != '{' { i -= 1 }
     while i < end {
         let e = i
-        while e < end && (is_word(b[e]) || b[e] == '.') { e += 1 }
+        while e < end && (can_be_in_word(b[e]) || b[e] == '.') { e += 1 }
         if e > i && split_name(text[i..e]).1 == name { return .Some(Span { s: i, e }) }
         i = std.num.max(e, i + 1)
     }

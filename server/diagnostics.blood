@@ -109,10 +109,10 @@ priv fn tidy(node: std.json.DocNode) -> str {
     let code = json_str(node, ["code"])
     if message.starts_with("rejected ") {
         let colon = std.text.find_byte_in(message, 9, message.len(), ':')
-        let is_code = colon > 9 && all_bytes(message[9..colon]) { b => is_word(b) || b == '-' }
+        let is_code = colon > 9 && all_bytes(message[9..colon]) { b => can_be_in_word(b) || b == '-' }
         if is_code && message[colon..].starts_with(": ") { message = message[colon + 2..].clone() }
     }
-    if code == "missing_struct_field" && !message.is_empty() && all_bytes(message, { b => is_word(b) || b == ',' || b == ' ' || b == '`' }) {
+    if code == "missing_struct_field" && !message.is_empty() && all_bytes(message, { b => can_be_in_word(b) || b == ',' || b == ' ' || b == '`' }) {
         message = "missing struct field${if message.contains(",") { "s" } else { "" }}: $message"
     }
     let parts: Vec<str> = []
@@ -134,7 +134,7 @@ pub fn can_replace(text: str, s: u64, e: u64) -> bool {
 }
 
 /// Whether a byte belongs to a word: a letter, a digit or an underscore.
-pub fn is_word(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' }
+pub fn can_be_in_word(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' }
 
 priv fn finding_json(f: Finding, range: Range) -> str {
     // Rules whose range is code that may go. The editor fades it.

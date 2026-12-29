@@ -220,10 +220,10 @@ export function documentSymbols(file, lines) {
   return out
 }
 
-export function workspaceSymbols(ws, query) {
+export function workspaceSymbols(files, query) {
   const q = query.toLowerCase()
   const out = []
-  for (const f of ws.files.values()) {
+  for (const f of files) {
     for (const d of f.decls) {
       if (d.kind === 'impl') continue
       const score = rank(d.short.toLowerCase(), d.q.toLowerCase(), q)

@@ -214,11 +214,36 @@ export function parse(text) {
   }
   const docs = s => docAt.get(s) ?? ''
   const decls = []
-  const manifest = ts[0]?.t === 'Package' || ts[0]?.t === 'Workspace'
+  const manifest = manifestOf(ts)
   if (!manifest) items(text, ts, 0, ts.length, '', null, decls, docs)
   const types = new Set(decls.filter(d => TYPES.has(d.kind) && !d.parent).map(d => inside(d.ns, d.name)))
   for (const d of decls) if (!d.q) fullName(d, q => types.has(q))
   return { text, all, ts, decls, manifest }
+}
+
+/** What `package.blood` or `workspace.blood` says. Null for code: a module may be called `workspace.blood` too. */
+function manifestOf(ts) {
+  const first = ts[0]?.t === '.' ? 1 : 0
+  const kind = ts[first]?.t
+  if (kind !== 'Package' && kind !== 'Workspace') return null
+  const out = { kind, name: '', src: '.', toolchain: '', deps: [], members: [] }
+  const string = i => (ts[i]?.k === 'str' ? ts[i].t.slice(1, -1) : null)
+  let depth = 0
+  // The field we are in. What `test_deps` lists are `deps` too.
+  let list = ''
+  for (let i = first + 1; i < ts.length; i++) {
+    const { t } = ts[i]
+    if (t === '{' || t === '[') depth++
+    else if (t === '}' || t === ']') depth--
+    if (ts[i + 1]?.t !== ':') {
+      if (t === 'Dep') list = 'deps'
+    } else if (depth === 1) {
+      list = t
+      if (/^(name|src|toolchain)$/.test(t)) out[t] = string(i + 2) ?? out[t]
+    } else if (depth === 3 && t === 'name' && list === 'deps' && string(i + 2)) out.deps.push(string(i + 2))
+    if (depth === 2 && list === 'members' && string(i)) out.members.push(string(i))
+  }
+  return out
 }
 
 export const TYPES = new Set(['struct', 'enum', 'type', 'trait', 'service'])

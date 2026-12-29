@@ -1,12 +1,11 @@
-// The source index: every `.blood` file under the workspace roots, plus the toolchain's signature lists.
+// The source index: the files of one program, plus the toolchain's signature lists.
 import fs from 'node:fs'
 import path from 'node:path'
 import { code, lex } from './lexer.mjs'
+import { signatures } from './library.mjs'
 import { parse, show } from './syntax.mjs'
 import { Tables } from './tables.mjs'
 
-const SKIP = new Set(['node_modules', 'target', 'dist', 'build', 'zig-out'])
-const MAX_FILES = 8000
 const MAX_BYTES = 2_000_000
 
 /** Types written bare that live in `std` under another namespace's functions. */
@@ -23,31 +22,12 @@ export class Workspace {
     this.files = new Map()
     this.library = []
     this.index = new Tables((t, from) => this.head(t, from), (name, d) => this.resolveFrom(name, d))
-    this.packages = null
+    this.found = null
   }
 
+  /** Reads everything below some directories as one program, whatever their manifests say. */
   async load(roots) {
-    const queue = [...roots]
-    const seen = new Set()
-    let count = 0
-    while (queue.length && count < MAX_FILES) {
-      const dir = queue.shift()
-      let entries
-      try {
-        const real = await fs.promises.realpath(dir)
-        if (seen.has(real)) continue
-        seen.add(real)
-        entries = await fs.promises.readdir(dir, { withFileTypes: true })
-      } catch {
-        continue
-      }
-      for (const e of entries) {
-        const p = path.join(dir, e.name)
-        if (e.isDirectory()) {
-          if (!e.name.startsWith('.') && !SKIP.has(e.name)) queue.push(p)
-        } else if (e.isFile() && e.name.endsWith('.blood') && count++ < MAX_FILES) await this.read(p)
-      }
-    }
+    for (const root of roots) for (const p of await sources(root)) await this.read(p)
   }
 
   /** Reads a file from disk unless the editor has it open. */
@@ -56,9 +36,10 @@ export class Workspace {
     try {
       const stat = await fs.promises.stat(p)
       if (stat.size > MAX_BYTES) return
-      this.set(p, await fs.promises.readFile(p, 'utf8'), false)
+      const text = await fs.promises.readFile(p, 'utf8')
+      if (!this.files.get(p)?.open) this.set(p, text, false)
     } catch {
-      this.remove(p)
+      if (!this.files.get(p)?.open) this.remove(p)
     }
   }
 
@@ -81,7 +62,7 @@ export class Workspace {
       this.index.link(file.decls)
       this.index.link(file.derived)
     } else this.files.delete(p)
-    if (old?.manifest || file?.manifest) this.packages = null
+    if (old?.manifest || file?.manifest) this.found = null
   }
 
   /** What `look` sees with other texts in some files, which then get their own back. */
@@ -108,7 +89,7 @@ export class Workspace {
       const all = lex(text)
       // Bodies are token ranges of the old text.
       for (const d of old?.decls ?? []) d.body = null
-      return { text, all, ts: code(all), decls: old?.decls ?? [], manifest: old?.manifest ?? false }
+      return { text, all, ts: code(all), decls: old?.decls ?? [], manifest: old?.manifest ?? null }
     }
   }
 
@@ -116,43 +97,23 @@ export class Workspace {
     if (this.files.has(p)) this.put(p, null)
   }
 
-  /** Loads `std.sig`, and from `pkg.sig` only the packages this workspace depends on. */
+  /** Takes what the toolchain says about `std` and the packages this program depends on. */
   loadLibrary(skillDir) {
-    const lib = []
-    const add = (name, keep) => {
-      let text
-      try {
-        text = fs.readFileSync(path.join(skillDir, name), 'utf8')
-      } catch {
-        return
-      }
-      const sigFile = path.join(skillDir, name)
-      const kept = text.split('\n').map((l, n) => [l, n]).filter(([l]) => l && !l.startsWith('#') && keep(l))
-      const joined = kept.map(([l]) => l).join('\n')
-      let at = 0
-      let n = 0
-      for (const d of parse(joined).decls.sort((a, b) => a.s - b.s)) {
-        // One signature per line: remember which, so `std` names have somewhere to go.
-        while (n < kept.length - 1 && at + kept[n][0].length < d.s) at += kept[n++][0].length + 1
-        lib.push(Object.assign(d, { std: true, file: undefined, sigFile, sigLine: kept[n][1] }))
-      }
-    }
-    const deps = [...this.dependencies()]
-    add('std.sig', () => true)
-    if (deps.length) add('pkg.sig', l => deps.some(d => l.includes(` ${d}.`) || l.includes(`${d}.`) && l.startsWith('impl')))
     this.index.unlink(this.library)
-    this.library = lib
-    this.index.link(lib)
+    this.library = signatures(skillDir, this.dependencies())
+    this.index.link(this.library)
   }
 
-  /** Names in every manifest's `Dep { name: "..." }`. */
+  /** The packages the source index lacks, `std` first unless this program is the one that makes it. */
   dependencies() {
-    const out = new Set()
-    for (const f of this.files.values()) {
-      if (!f.manifest) continue
-      for (const m of f.text.matchAll(/\bDep\s*\{\s*name:\s*"([\w.-]+)"/g)) out.add(m[1])
-    }
-    return out
+    const packages = [...this.packages().values()]
+    const here = new Set(packages.map(p => p.name))
+    return [...new Set(['std', ...packages.flatMap(p => p.deps)])].filter(name => !here.has(name))
+  }
+
+  /** The packages of this program, by directory. */
+  packages() {
+    return (this.found ??= new Map([...this.files.values()].filter(f => f.manifest?.kind === 'Package').map(f => [path.dirname(f.path), f.manifest])))
   }
 
   /** Lookups over the files and the library. */
@@ -189,9 +150,9 @@ export class Workspace {
 
   /** The directory of the package a file belongs to, or '' for a file on its own. */
   packageOf(p) {
-    this.packages ??= new Set([...this.files.values()].filter(f => f.manifest && f.ts[0].t === 'Package').map(f => path.dirname(f.path)))
+    const packages = this.packages()
     for (let dir = path.dirname(p); ; dir = path.dirname(dir)) {
-      if (this.packages.has(dir)) return dir
+      if (packages.has(dir)) return dir
       if (dir === path.dirname(dir)) return ''
     }
   }
@@ -250,6 +211,34 @@ export class Workspace {
       if (bytes) fromModule('std.bytes', p => p?.slice?.p === 'u8')
     }
     return out
+  }
+}
+
+/**
+ * The `.blood` files below a directory, as the compiler looks for them: nothing hidden, and no links.
+ * @param {(dir: string, names: string[]) => boolean} other says of a directory further down that it is not for us
+ */
+export async function sources(start, other = () => false) {
+  const out = []
+  const queue = [start]
+  for (const dir of queue) {
+    const entries = await list(dir)
+    if (dir !== start && other(dir, entries.filter(e => e.isFile()).map(e => e.name))) continue
+    for (const e of entries) {
+      const p = path.join(dir, e.name)
+      if (e.isDirectory()) queue.push(p)
+      else if (e.isFile() && e.name.endsWith('.blood')) out.push(p)
+    }
+  }
+  return out
+}
+
+/** What a directory holds and shows, or nothing when it cannot be read. */
+export async function list(dir) {
+  try {
+    return (await fs.promises.readdir(dir, { withFileTypes: true })).filter(e => !e.name.startsWith('.'))
+  } catch {
+    return []
   }
 }
 

@@ -6,7 +6,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { codeActions } from './actions.mjs'
-import { readText } from './checkouts.mjs'
+import { Checkouts, isManifest, readText } from './checkouts.mjs'
 import { complete, signatureHelp } from './complete.mjs'
 import { Diagnostics } from './diagnostics.mjs'
 import { format } from './format.mjs'
@@ -14,12 +14,11 @@ import { inlayHints } from './hints.mjs'
 import { Infer } from './infer.mjs'
 import { Linter } from './lint.mjs'
 import * as nav from './navigate.mjs'
-import { Native, run, skillDir, start } from './native.mjs'
+import { Native, run, start } from './native.mjs'
 import { symbolAt } from './resolve.mjs'
 import { Connection } from './rpc.mjs'
 import { DEFAULTS, own, settingsFrom, sourcesOf } from './settings.mjs'
 import { applyChanges, lf, lineEdits, Lines } from './text.mjs'
-import { Workspace } from './workspace.mjs'
 
 const argv = process.argv.slice(2)
 const flag = argv.indexOf('--blood')
@@ -30,7 +29,7 @@ const nativeArgs = dashes >= 0 ? argv.slice(dashes + 1) : ['lsp']
 let settings = DEFAULTS
 /** What `settings` is computed from: the user's `initialization_options`, and the latest `settings`. */
 const sources = { initial: undefined, latest: undefined }
-const ws = new Workspace({ log: m => log(m, 2) })
+const checkouts = new Checkouts({ bin, log: m => log(m, 2), surveyed: c => pinned(c) })
 /** Open documents: `{uri, version, text, sent, timer, fixed}`, keyed by path. */
 const docs = new Map()
 const diagnostics = new Diagnostics((p, list) => editor.notify('textDocument/publishDiagnostics', { uri: uriOf(p), diagnostics: list }))
@@ -44,10 +43,10 @@ let native = null
 let root = process.cwd()
 let client = {}
 let exiting = false
-let indexed = () => {}
-const ready = new Promise(resolve => {
-  indexed = resolve
-})
+/** The version of the toolchain that runs, once it has said so. */
+let running
+/** Resolves when the opened folders have been read. */
+let ready = null
 
 const editor = new Connection(process.stdin, process.stdout, message => {
   if (message.method === undefined) return
@@ -103,17 +102,19 @@ function lines(file) {
   return cache.get(file)
 }
 const location = ({ path: p, s, e }) => {
-  const f = ws.files.get(p)
+  const f = checkouts.file(p)
   return f ? { uri: uriOf(p), range: lines(f).range(s, e) } : null
 }
 const place = d => (d.sig ? { uri: pathToFileURL(d.sig).href, range: { start: { line: d.line, character: 0 }, end: { line: d.line, character: 0 } } } : location(d))
 
-/** The indexed file and offset a request points at. */
+/** The file and offset a request points at, and the program around it. */
 async function at(params) {
-  await ready
-  const file = ws.files.get(pathOf(params.textDocument.uri))
+  const p = pathOf(params.textDocument.uri)
+  await checkouts.known(p)?.load()
+  const ws = checkouts.known(p)
+  const file = ws?.files.get(p)
   if (!file) return null
-  return { file, offset: params.position ? lines(file).offset(params.position) : 0 }
+  return { ws, file, offset: params.position ? lines(file).offset(params.position) : 0 }
 }
 
 // Lifecycle
@@ -129,13 +130,16 @@ async function initialize(params) {
     bin, args: nativeArgs, cwd: fs.existsSync(root) ? root : process.cwd(),
     on: { message: (m, rpc) => guard('blood lsp', () => onNative(m, rpc)), ready: resync, down: onDown, log },
   })
+  ready = Promise.all(folders.map(f => checkouts.addRoot(f)))
   const [reply] = await Promise.all([
     native.start({ ...params, initializationOptions: initial, capabilities: { ...client, general: { ...client.general, positionEncodings: ['utf-16'] } } }),
-    index(folders),
+    ready,
   ])
   const theirs = reply?.capabilities ?? {}
+  running = reply?.serverInfo?.version
+  for (const c of checkouts) pinned(c)
   return {
-    serverInfo: { name: 'blood', version: reply?.serverInfo?.version },
+    serverInfo: { name: 'blood', version: running },
     capabilities: {
       hoverProvider: true,
       definitionProvider: true,
@@ -160,23 +164,18 @@ async function initialize(params) {
         triggerCharacters: [...new Set(['.', '@', ...(theirs.completionProvider?.triggerCharacters ?? [])])],
         resolveProvider: true,
       },
+      workspace: { ...theirs.workspace, workspaceFolders: { supported: true, changeNotifications: true } },
       executeCommandProvider: { commands: ['blood.lintFix', ...(theirs.executeCommandProvider?.commands ?? [])] },
     },
   }
 }
 
-async function index(folders) {
-  await ws.load(folders)
-  loadLibrary()
-  indexed()
-}
-
-function loadLibrary() {
-  let pinned
-  for (const f of ws.files.values()) if (f.manifest) pinned ??= /\btoolchain:\s*"v?([\w.-]+)"/.exec(f.text)?.[1]
-  const dir = skillDir(bin, pinned)
-  if (dir) ws.loadLibrary(dir)
-  else log('no std.sig next to the toolchain; standard library completions are off', 2)
+const told = new Set()
+/** Says once when a program asks for another toolchain than the one that runs. */
+function pinned({ root, toolchain }) {
+  if (!running || !toolchain || toolchain.replace(/^v/, '') === running || told.has(root)) return
+  told.add(root)
+  log(`${root} asks for toolchain ${toolchain}, but ${running} is running. Open that folder, or set the \`toolchain\` setting.`, 2)
 }
 
 /** Computes the settings anew, so that one taken away leaves nothing behind, and acts on what changed. */
@@ -258,7 +257,7 @@ function edited(params) {
   doc.version = params.textDocument.version
   clearTimeout(doc.timer)
   doc.timer = setTimeout(() => guard('flush', () => flush(doc)), SEND_DELAY)
-  ws.set(p, doc.text, true)
+  checkouts.of(p).set(p, doc.text, true)
 }
 
 function note(method, params) {
@@ -269,13 +268,15 @@ function note(method, params) {
     const p = pathOf(uri)
     const doc = { uri, version, text, sent: text, timer: null, fixed: null }
     docs.set(p, doc)
+    const ws = checkouts.of(p)
     ws.set(p, text, true)
+    guard('index', () => ws.load())
     lint(p)
   } else if (method === 'textDocument/didSave') {
     const p = pathOf(params.textDocument.uri)
     const doc = docs.get(p)
     if (doc) flush(doc)
-    if (ws.files.get(p)?.manifest) loadLibrary()
+    if (isManifest(p)) guard('index', () => checkouts.changed([p]))
     lint(p, true)
   } else if (method === 'textDocument/didClose') {
     const p = pathOf(params.textDocument.uri)
@@ -284,10 +285,13 @@ function note(method, params) {
     docs.delete(p)
     linter.forget(p)
     diagnostics.drop(p, 'lint')
-    const file = ws.files.get(p)
-    if (file) file.open = false
-    guard('read', () => ws.read(p))
+    guard('read', () => checkouts.closed(p))
   } else if (method === 'workspace/didChangeWatchedFiles') guard(method, () => onDisk(params.changes))
+  else if (method === 'workspace/didChangeWorkspaceFolders') {
+    const { added, removed } = params.event
+    for (const f of removed) checkouts.removeRoot(pathOf(f.uri))
+    for (const f of added) guard('index', () => checkouts.addRoot(pathOf(f.uri)))
+  }
 }
 
 function watch() {
@@ -313,18 +317,11 @@ function checkPath() {
 }
 
 async function onDisk(changes) {
-  let manifest = false
-  for (const c of changes) {
-    const p = pathOf(c.uri)
-    if (!p.endsWith('.blood')) continue
-    if (c.type === 3) diagnostics.drop(p, docs.has(p) ? 'lint' : undefined)
-    if (docs.has(p)) continue
-    manifest ||= !!ws.files.get(p)?.manifest
-    if (c.type === 3) ws.remove(p)
-    else await ws.read(p)
-    manifest ||= !!ws.files.get(p)?.manifest
-  }
-  if (manifest) loadLibrary()
+  const files = changes.map(c => ({ p: pathOf(c.uri), gone: c.type === 3 })).filter(({ p }) => p.endsWith('.blood'))
+  for (const { p, gone } of files) if (gone) diagnostics.drop(p, docs.has(p) ? 'lint' : undefined)
+  const manifests = files.map(({ p }) => p).filter(isManifest)
+  if (manifests.length) await checkouts.changed(manifests)
+  for (const { p, gone } of files) if (!docs.has(p)) await checkouts.touched(p, gone)
 }
 
 // Diagnostics
@@ -340,7 +337,7 @@ function onNative(message, rpc) {
 
 /** Lints a file that is as it was saved, soon or, after a save, first. */
 function lint(p, urgent) {
-  if (settings.lint && !ws.files.get(p)?.manifest) linter.want(p, urgent)
+  if (settings.lint && !checkouts.file(p)?.manifest) linter.want(p, urgent)
 }
 
 /** After a fix, once the editor shows it. */
@@ -376,11 +373,11 @@ const HANDLERS = {
       const here = await at(params)
       if (!here) return null
       const snippets = !!client.textDocument?.completion?.completionItem?.snippetSupport
-      const { items, isIncomplete, from, to } = complete(ws, here.file, here.offset, snippets)
+      const { items, isIncomplete, from, to } = complete(here.ws, here.file, here.offset, snippets)
       if (!items.length) return null
       // The edit ends at the cursor: what follows it is the editor's to keep or replace.
       const range = lines(here.file).range(from, Math.min(to, here.offset))
-      return { isIncomplete, items: items.map(({ edit, ...i }) => ({ ...i, textEdit: { range, newText: edit } })) }
+      return { isIncomplete, items: items.map(({ edit, data, ...i }) => ({ ...i, textEdit: { range, newText: edit }, data: data && { ...data, path: here.file.path } })) }
     })
   },
 
@@ -389,7 +386,7 @@ const HANDLERS = {
     if (theirs) return theirs
     const q = item.data?.q
     if (!q || item.documentation) return item
-    const d = ws.tables().byQ.get(q)
+    const d = checkouts.known(item.data.path)?.tables().byQ.get(q)
     const text = d && (await documentation(d))
     return text ? { ...item, documentation: { kind: 'markdown', value: text } } : item
   },
@@ -397,13 +394,13 @@ const HANDLERS = {
   async 'textDocument/signatureHelp'(params) {
     return prefer('signatureHelpProvider', 'textDocument/signatureHelp', params, async () => {
       const here = await at(params)
-      return here && signatureHelp(ws, here.file, here.offset)
+      return here && signatureHelp(here.ws, here.file, here.offset)
     })
   },
 
   async 'textDocument/hover'(params) {
     const here = await at(params)
-    const mine = here && nav.hover(ws, here.file, here.offset)
+    const mine = here && nav.hover(here.ws, here.file, here.offset)
     const ours = mine && { contents: mine.contents, range: lines(here.file).range(mine.s, mine.e) }
     // The native server has no locals or fields, and answers with the enclosing item instead.
     if (mine?.sure) return ours
@@ -421,31 +418,31 @@ const HANDLERS = {
   async 'textDocument/definition'(params) {
     return prefer('definitionProvider', 'textDocument/definition', params, async () => {
       const here = await at(params)
-      return here && nav.definition(ws, here.file, symbolAt(ws, here.file, here.offset)).map(place).filter(Boolean)
+      return here && nav.definition(here.ws, here.file, symbolAt(here.ws, here.file, here.offset)).map(place).filter(Boolean)
     })
   },
 
   async 'textDocument/typeDefinition'(params) {
     return prefer('typeDefinitionProvider', 'textDocument/typeDefinition', params, async () => {
       const here = await at(params)
-      return here && nav.typeDefinition(ws, here.file, here.offset).map(place).filter(Boolean)
+      return here && nav.typeDefinition(here.ws, here.file, here.offset).map(place).filter(Boolean)
     })
   },
 
   async 'textDocument/implementation'(params) {
     return prefer('implementationProvider', 'textDocument/implementation', params, async () => {
       const here = await at(params)
-      return here && nav.implementations(ws, here.file, here.offset).map(place).filter(Boolean)
+      return here && nav.implementations(here.ws, here.file, here.offset).map(place).filter(Boolean)
     })
   },
 
   async 'textDocument/references'(params) {
     return prefer('referencesProvider', 'textDocument/references', params, async () => {
       const here = await at(params)
-      const sym = here && symbolAt(ws, here.file, here.offset)
+      const sym = here && symbolAt(here.ws, here.file, here.offset)
       if (!sym) return null
-      const found = await settle(sym, nav.references(ws, here.file, sym))
-      const own = params.context?.includeDeclaration === false ? nav.definition(ws, here.file, sym) : []
+      const found = await settle(here.ws, sym, nav.references(here.ws, here.file, sym))
+      const own = params.context?.includeDeclaration === false ? nav.definition(here.ws, here.file, sym) : []
       return found.sure.filter(r => !own.some(d => d.path === r.path && d.s === r.s)).map(location)
     })
   },
@@ -453,10 +450,9 @@ const HANDLERS = {
   async 'textDocument/documentHighlight'(params) {
     return prefer('documentHighlightProvider', 'textDocument/documentHighlight', params, async () => {
       const here = await at(params)
-      const sym = here && symbolAt(ws, here.file, here.offset)
+      const sym = here && symbolAt(here.ws, here.file, here.offset)
       if (!sym) return null
-      const only = { files: new Map([[here.file.path, here.file]]), tables: () => ws.tables() }
-      Object.setPrototypeOf(only, ws)
+      const only = Object.assign(Object.create(here.ws), { files: new Map([[here.file.path, here.file]]) })
       return nav.references(only, here.file, sym).sure.map(r => ({ range: lines(here.file).range(r.s, r.e), kind: 1 }))
     })
   },
@@ -465,7 +461,7 @@ const HANDLERS = {
     const theirs = await ask('renameProvider', 'textDocument/prepareRename', params)
     if (theirs) return theirs
     const here = await at(params)
-    const sym = here && symbolAt(ws, here.file, here.offset)
+    const sym = here && symbolAt(here.ws, here.file, here.offset)
     const refusal = nav.renamable(sym)
     if (refusal) throw fail(refusal)
     return { range: lines(here.file).range(sym.s, sym.e), placeholder: sym.name }
@@ -475,11 +471,11 @@ const HANDLERS = {
     const theirs = await ask('renameProvider', 'textDocument/rename', params)
     if (theirs) return theirs
     const here = await at(params)
-    const sym = here && symbolAt(ws, here.file, here.offset)
+    const sym = here && symbolAt(here.ws, here.file, here.offset)
     const refusal = nav.renamable(sym)
     if (refusal) throw fail(refusal)
-    const found = await settle(sym, nav.references(ws, here.file, sym))
-    const { edits, error } = nav.rename(ws, here.file, sym, params.newName, found)
+    const found = await settle(here.ws, sym, nav.references(here.ws, here.file, sym))
+    const { edits, error } = nav.rename(here.ws, here.file, sym, params.newName, found)
     if (error) throw fail(error)
     return workspaceEdit(edits)
   },
@@ -494,7 +490,7 @@ const HANDLERS = {
   async 'workspace/symbol'(params) {
     return prefer('workspaceSymbolProvider', 'workspace/symbol', params, async () => {
       await ready
-      return nav.workspaceSymbols(ws, params.query ?? '').map(({ path: p, s, e, ...x }) => ({ ...x, location: location({ path: p, s, e }) }))
+      return nav.workspaceSymbols(checkouts.shown().flatMap(c => [...c.files.values()]), params.query ?? '').map(({ path: p, s, e, ...x }) => ({ ...x, location: location({ path: p, s, e }) }))
     })
   },
 
@@ -511,7 +507,7 @@ const HANDLERS = {
       const want = settings.inlay_hints
       if (!here || (!want.types && !want.arguments)) return null
       const table = lines(here.file)
-      return inlayHints(ws, here.file, table.offset(params.range.start), table.offset(params.range.end), want).map(h => {
+      return inlayHints(here.ws, here.file, table.offset(params.range.start), table.offset(params.range.end), want).map(h => {
         const position = table.position(h.at)
         return {
           position, label: h.label, kind: h.kind, tooltip: h.tooltip, paddingRight: h.right || undefined,
@@ -540,7 +536,7 @@ const HANDLERS = {
     const diagnostics = params.context.diagnostics.map(raw => ({
       raw, code: String(raw.code ?? ''), message: raw.message, s: table.offset(raw.range.start), e: table.offset(raw.range.end), fixable: raw.data?.fixable,
     }))
-    const actions = codeActions(ws, here.file, table.offset(params.range.start), table.offset(params.range.end), diagnostics)
+    const actions = codeActions(here.ws, here.file, table.offset(params.range.start), table.offset(params.range.end), diagnostics)
     return [
       ...theirs,
       ...actions.map(a => ({
@@ -586,7 +582,7 @@ async function formatted(params, keep) {
 }
 
 /** Splits same-named identifiers we could not place into uses and strangers, by asking the compiler where each is defined. */
-async function settle(sym, found) {
+async function settle(ws, sym, found) {
   if (!found.unsure.length || !native?.up || !native.capabilities.definitionProvider || found.unsure.length > 400) return found
   const targets = nav.definition(ws, { path: sym.local ? found.sure[0]?.path : '' }, sym)
   const rest = []
@@ -630,7 +626,7 @@ async function documentation(d) {
 function workspaceEdit(edits) {
   const changes = {}
   for (const [p, list] of edits) {
-    const table = lines(ws.files.get(p))
+    const table = lines(checkouts.file(p))
     changes[uriOf(p)] = list.map(([s, e, newText]) => ({ range: table.range(s, e), newText }))
   }
   return { changes }

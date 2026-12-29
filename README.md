@@ -81,6 +81,8 @@ Use `toolchain`, not Zed's `lsp.blood.binary.path`. Zed runs the latter by itsel
 
 `blood lsp` reports errors and answers some requests, but it has no completion, references, rename or formatting, and goes quiet while the program has errors. The language server in [`server/`](server) runs in front of it. It passes on what `blood lsp` answers and fills in the rest from its own index of your workspace and the standard library. When a later Blood release answers more, those answers win.
 
+Names, completion, references and renames stay inside one program. The server finds it as the compiler does: a `workspace.blood` with its members, or the nearest `package.blood`, also when it lies above the folder you opened. A file without either is a program of its own.
+
 | Path | Holds |
 | --- | --- |
 | `grammar/` | The Tree-sitter grammar, from [anomalyco/tree-sitter-blood](https://github.com/anomalyco/tree-sitter-blood) with tagged strings added |

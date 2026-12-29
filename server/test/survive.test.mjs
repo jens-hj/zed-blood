@@ -26,7 +26,7 @@ test('half-typed code leaves the server running', async () => {
 })
 
 test('half-typed code on disk leaves the server running', async () => {
-  const s = await open({ 'main.blood': 'namespace a\n', ...Object.fromEntries(HALF.map((code, n) => [`half${n}.blood`, code])) })
+  const s = await open({ 'main.blood': 'namespace a\n', 'package.blood': 'Package { name: "a" }', ...Object.fromEntries(HALF.map((code, n) => [`half${n}.blood`, code])) })
   assert.ok(await s.ask('textDocument/completion', 1, 0))
 })
 

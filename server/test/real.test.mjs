@@ -6,7 +6,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { test } from 'node:test'
 import { complete } from '../complete.mjs'
-import { skillDir } from '../native.mjs'
+import { run, skillDir } from '../native.mjs'
 import { project } from './helpers.mjs'
 import { open, place } from './session.mjs'
 
@@ -54,6 +54,27 @@ real('lints the way it was recorded', () => {
     const dir = place({ 'package.blood': manifest('rec', '    entry: "rec.main"\n'), 'main.blood': source })
     const { stdout } = spawnSync(blood, ['lint', '--json', path.join(dir, 'main.blood')], { cwd: dir, encoding: 'utf8' })
     assert.deepEqual(JSON.parse(stdout).findings.map(essence), findings.map(essence), rule)
+  }
+})
+
+real('what a fix writes compiles, and the error is worded as recorded', async () => {
+  const recorded = Object.entries(JSON.parse(fs.readFileSync(new URL('recorded/fixes.json', import.meta.url), 'utf8')))
+  const check = async files => {
+    const { ok, stdout, stderr } = await run(blood, ['check'], place({ 'package.blood': manifest('rec'), ...files }), 60_000)
+    return { ok, says: stdout + stderr }
+  }
+  for (const [name, { source, message, fixes }] of recorded) {
+    const { says } = await check({ 'main.blood': source })
+    assert.ok(says.includes(message), `${name}: ${message}\n${says}`)
+    for (const [title, { text, compiles }] of Object.entries(fixes)) if (!compiles) assert.equal((await check({ 'main.blood': text })).ok, false, `${title} in ${name}`)
+  }
+  // The others share a package, each in its own namespace.
+  const most = Math.max(...recorded.map(([, { fixes }]) => Object.keys(fixes).length))
+  for (let nth = 0; nth < most; nth++) {
+    const good = recorded.map(([name, { fixes }]) => [name, Object.values(fixes)[nth]]).filter(([, fix]) => fix?.compiles)
+    if (!good.length) continue
+    const { ok, says } = await check(Object.fromEntries(good.map(([name, { text }]) => [`${name}.blood`, text])))
+    assert.ok(ok, says)
   }
 })
 

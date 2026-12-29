@@ -213,6 +213,44 @@ export function expected(infer, i, cx) {
   return subject ?? cx.decl?.ret ?? null
 }
 
+/**
+ * What the expression in tokens [i, end) has to give: null when nothing reads it, else `{ type }`, whose type may
+ * be unknown. Unlike `expected` it knows which branch, arm or body the expression is the last thing of.
+ */
+export function wanted(infer, i, end, cx) {
+  const { ts } = infer
+  const prev = ts[i - 1]
+  const b = enclosing(ts, i)
+  if (prev?.t === '=>') return b < 0 ? { type: null } : blockGives(infer, b, cx)
+  if (prev && !ts[i]?.nl && !['{', '}', ';'].includes(prev.t)) return { type: expected(infer, i, cx) }
+  return b < 0 || end !== skip(ts, b) - 1 ? null : blockGives(infer, b, cx)
+}
+
+/** The same for the block that opens at `b`: a body gives what its function returns, a branch what the whole `if` or `match` gives. */
+function blockGives(infer, b, cx) {
+  const { ts } = infer
+  const d = cx.decl
+  const unit = t => !t || (t.tuple && !t.tuple.length)
+  if (d?.body?.[0] === b) return d.kind === 'fn' && !unit(d.ret) ? { type: d.ret } : null
+  // The keyword this brace belongs to: back over the head, past whole brackets.
+  let k = b - 1
+  for (; k >= 0; k--) {
+    const t = ts[k]
+    if (t.k === 'p' && ')]}'.includes(t.t)) k = enclosing(ts, k)
+    else if (t.k === 'id' && ['if', 'match', 'else', 'try', 'catch', 'for', 'while', 'loop'].includes(t.t)) break
+    else if (t.k === 'p' && (t.t === '=>' || '({[;'.includes(t.t))) break
+  }
+  const outer = i => (i < 0 ? { type: null } : blockGives(infer, i, cx))
+  switch (ts[k]?.t) {
+    case 'for': case 'while': case 'loop': return null
+    case '=>': return outer(enclosing(ts, k))
+    case 'else': case 'catch': return outer(ts[k - 1]?.t === '}' ? enclosing(ts, k - 1) : -1)
+    case 'if': case 'match': case 'try':
+      return ts[k - 1]?.t === 'else' ? outer(enclosing(ts, k - 2)) : wanted(infer, k, infer.expr(k, ts.length, cx).i, cx)
+  }
+  return { type: null }
+}
+
 /** The enum that `.name` at the dot token `i` belongs to. */
 export function variantOwner(infer, i, name, cx) {
   const has = d => (d?.variants.some(v => v.name === name) ? d : null)

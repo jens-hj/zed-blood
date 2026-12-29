@@ -2,7 +2,7 @@
 import { skip } from './lexer.mjs'
 import { Infer } from './infer.mjs'
 import { known, parseType, show } from './syntax.mjs'
-import { enclosing, enums, literalAt, Point, visible } from './resolve.mjs'
+import { enclosing, enums, literalAt, Point, visible, wanted } from './resolve.mjs'
 import { missingOps, spelled } from './complete.mjs'
 import { typeText } from './render.mjs'
 import { indentAt } from './text.mjs'
@@ -42,7 +42,10 @@ const FIX = {
     const missing = short.filter((_, i) => !have.has(names[i]))
     if (!missing.length) add('Add `?` to pass the failure on', mark)
     else add(`Add ${missing.map(n => `\`${n}\``).join(', ')} to \`fails\``, clause(file, fn, 'fails', missing)?.concat(mark))
-    const arms = short.map(n => `${n} { .. } => {}`).join(', ')
+    const [from, to] = [infer.indexAt(d.s), infer.indexAt(d.e - 1) + 1]
+    const cx = infer.context(d.s)
+    const { value } = armValue(ws, infer, from, to, infer.expr(from, to, cx).type, cx)
+    const arms = short.map(n => `${n} { .. } => ${value}`).join(', ')
     add('Handle it with `try` … `catch`', [[d.s, d.e, `try { ${text.slice(d.s, d.e)}${mark.length ? '?' : ''} } catch { ${arms} }`]], { preferred: false })
   },
 
@@ -70,7 +73,8 @@ const FIX = {
 
   non_exhaustive_match({ ws, file, d, infer, add }) {
     const names = ticks(d.message.split(';')[0])
-    add(`Add the missing arm${names.length > 1 ? 's' : ''}`, fillArms(ws, file, infer, infer.indexAt(d.s), names))
+    const arms = fillArms(ws, file, infer, infer.indexAt(d.s), names)
+    add(`Add the missing arm${names.length > 1 ? 's' : ''}`, arms?.edits, { preferred: arms?.sure })
   },
 
   unbound_name({ ws, file, d, text, infer, add }) {
@@ -235,7 +239,17 @@ function placeholder(ws, t, owner) {
   return '()'
 }
 
-/** Arms for the variants a `match` leaves out. `m` indexes the `match` keyword. */
+/** What to write behind an arm's `=>`, and whether that is likely to compile. `type` is what the other arms give, `number` one of them that is a bare literal. */
+function armValue(ws, infer, i, end, type, cx, number) {
+  const want = wanted(infer, i, end, cx)
+  if (!want) return { value: '{}', sure: true }
+  const unit = t => !!t?.tuple && !t.tuple.length
+  const t = known(type) && !unit(type) ? type : want.type ?? (number && { p: number.includes('.') ? 'f64' : 'u64', a: [] })
+  const value = placeholder(ws, t, cx)
+  return value === '()' ? { value: '{}', sure: unit(t) } : { value, sure: !value.endsWith('{ }') }
+}
+
+/** Arms for the variants a `match` leaves out, as edits. `m` indexes the `match` keyword. */
 export function fillArms(ws, file, infer, m, names) {
   const { ts } = file
   if (ts[m]?.t !== 'match') return null
@@ -246,6 +260,7 @@ export function fillArms(ws, file, infer, m, names) {
   const close = skip(ts, b) - 1
   const seen = new Set()
   let written = 'dot'
+  let number = ''
   for (let j = b + 1; j < close; ) {
     // One arm: its pattern, then its body.
     const start = j
@@ -257,6 +272,7 @@ export function fillArms(ws, file, infer, m, names) {
       if (!guard) seen.add(ts[k].t)
       if (ts[k - 1].t === '.' && ts[k - 2]?.k === 'id' && k - 2 >= start) written = ts.slice(start, k).map(t => t.t).join('')
     }
+    if (ts[j + 1]?.k === 'num') number = ts[j + 1].t
     const body = ts[j + 1]?.t === '{' ? skip(ts, j + 1) : Math.max(infer.expr(j + 1, close, cx).i, j + 2)
     j = ts[body]?.t === ',' ? body + 1 : body
   }
@@ -265,12 +281,13 @@ export function fillArms(ws, file, infer, m, names) {
   if (!owner?.variants.length) return null
   const missing = owner.variants.filter(v => (named ? named.includes(v.name) : !seen.has(v.name)))
   if (!missing.length) return null
+  const { value, sure } = armValue(ws, infer, m, close + 1, infer.expr(m, ts.length, cx).type, cx, number)
   const arms = missing.map(v => {
     const fields = v.fields.map((f, i) => (/^\d/.test(f.name) ? 'xyzw'[i] ?? `x${i}` : f.name))
     const bind = !fields.length ? '' : v.positional || fields.length === 1 ? `(${fields.join(', ')})` : ` { ${fields.join(', ')} }`
-    return `${written === 'dot' ? '.' : written}${v.name}${bind} => {}`
+    return `${written === 'dot' ? '.' : written}${v.name}${bind} => ${value}`
   })
-  return [append(file.text, ts, b, close, arms, true)]
+  return { edits: [append(file.text, ts, b, close, arms, true)], sure }
 }
 
 function assists(ws, file, s, e, add) {
@@ -280,7 +297,7 @@ function assists(ws, file, s, e, add) {
   const d = infer.declAt(s)
   const extra = { kind: 'refactor.rewrite' }
   const at = ts[i]?.s <= s ? i : -1
-  if (at >= 0 && ts[at].t === 'match') add('Add the missing arms', fillArms(ws, file, infer, at), extra)
+  if (at >= 0 && ts[at].t === 'match') add('Add the missing arms', fillArms(ws, file, infer, at)?.edits, extra)
   if (d?.body) {
     const b = ts[at]?.t === '{' ? at : ts[at + 1]?.t === '{' ? at + 1 : enclosing(ts, i)
     if (b >= 0 && ts[b].t === '{') add('Fill in the missing fields', fillFields(ws, file, infer, b), extra)

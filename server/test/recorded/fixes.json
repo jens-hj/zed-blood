@@ -1,0 +1,384 @@
+{
+  "v1": {
+    "source": "namespace v1\n\npub enum C { A, B { n: u64 }, D(u64) }\npub fn f(c: C) -> u64 { match c { .A => 1 } }\n",
+    "code": "non_exhaustive_match",
+    "message": "no arm matches `B`, `D`; add an arm for each, or a `_ =>` arm",
+    "at": [
+      77,
+      96
+    ],
+    "fixes": {
+      "Add the missing arms": {
+        "text": "namespace v1\n\npub enum C { A, B { n: u64 }, D(u64) }\npub fn f(c: C) -> u64 { match c { .A => 1, .B(n) => 0, .D(x) => 0 } }\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "v2": {
+    "source": "namespace v2\n\npub enum C { A, B { n: u64 }, D(u64) }\npub fn f(c: C) -> str {\n    let s = match c {\n        .A => \"x\"\n    }\n    s\n}\n",
+    "code": "non_exhaustive_match",
+    "message": "no arm matches `B`, `D`; add an arm for each, or a `_ =>` arm",
+    "at": [
+      89,
+      122
+    ],
+    "fixes": {
+      "Add the missing arms": {
+        "text": "namespace v2\n\npub enum C { A, B { n: u64 }, D(u64) }\npub fn f(c: C) -> str {\n    let s = match c {\n        .A => \"x\"\n        .B(n) => \"\"\n        .D(x) => \"\"\n    }\n    s\n}\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "v3": {
+    "source": "namespace v3\n\npub enum C { A, B }\npub fn f(c: C, x: bool) -> u64 {\n    if x {\n        match c {\n            .A => 1\n        }\n    } else {\n        2\n    }\n}\n",
+    "code": "non_exhaustive_match",
+    "message": "no arm matches `B`; add an arm for each, or a `_ =>` arm",
+    "at": [
+      86,
+      125
+    ],
+    "fixes": {
+      "Add the missing arm": {
+        "text": "namespace v3\n\npub enum C { A, B }\npub fn f(c: C, x: bool) -> u64 {\n    if x {\n        match c {\n            .A => 1\n            .B => 0\n        }\n    } else {\n        2\n    }\n}\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "v4": {
+    "source": "namespace v4\n\npub enum C { A, B }\npub fn f(c: C) -> Option<u64> {\n    match c {\n        .A => .Some(1)\n    }\n}\n",
+    "code": "non_exhaustive_match",
+    "message": "no arm matches `B`; add an arm for each, or a `_ =>` arm",
+    "at": [
+      70,
+      108
+    ],
+    "fixes": {
+      "Add the missing arm": {
+        "text": "namespace v4\n\npub enum C { A, B }\npub fn f(c: C) -> Option<u64> {\n    match c {\n        .A => .Some(1)\n        .B => .None\n    }\n}\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "v5": {
+    "source": "namespace v5\n\npub enum C { A, B }\npub fn g() {}\npub fn f(c: C) {\n    match c {\n        .A => g()\n    }\n}\n",
+    "code": "non_exhaustive_match",
+    "message": "no arm matches `B`; add an arm for each, or a `_ =>` arm",
+    "at": [
+      69,
+      102
+    ],
+    "fixes": {
+      "Add the missing arm": {
+        "text": "namespace v5\n\npub enum C { A, B }\npub fn g() {}\npub fn f(c: C) {\n    match c {\n        .A => g()\n        .B => {}\n    }\n}\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "v6": {
+    "source": "namespace v6\n\npub enum C { A, B }\npub fn f(c: C) -> u64 {\n    match c {\n        .A => {}\n    }\n    3\n}\n",
+    "code": "non_exhaustive_match",
+    "message": "no arm matches `B`; add an arm for each, or a `_ =>` arm",
+    "at": [
+      62,
+      94
+    ],
+    "fixes": {
+      "Add the missing arm": {
+        "text": "namespace v6\n\npub enum C { A, B }\npub fn f(c: C) -> u64 {\n    match c {\n        .A => {}\n        .B => {}\n    }\n    3\n}\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "v7": {
+    "source": "namespace v7\n\npub enum C { A, B }\npub fn f(c: C, d: C) -> u64 {\n    match c {\n        .A => match d { .A => 1 }\n        .B => 3\n    }\n}\n",
+    "code": "non_exhaustive_match",
+    "message": "no arm matches `B`; add an arm for each, or a `_ =>` arm",
+    "at": [
+      92,
+      111
+    ],
+    "fixes": {
+      "Add the missing arm": {
+        "text": "namespace v7\n\npub enum C { A, B }\npub fn f(c: C, d: C) -> u64 {\n    match c {\n        .A => match d { .A => 1, .B => 0 }\n        .B => 3\n    }\n}\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "v8": {
+    "source": "namespace v8\n\npub enum C { A, B }\npub fn f(c: C) -> Vec<u64> {\n    match c {\n        .A => [1]\n    }\n}\n",
+    "code": "non_exhaustive_match",
+    "message": "no arm matches `B`; add an arm for each, or a `_ =>` arm",
+    "at": [
+      67,
+      100
+    ],
+    "fixes": {
+      "Add the missing arm": {
+        "text": "namespace v8\n\npub enum C { A, B }\npub fn f(c: C) -> Vec<u64> {\n    match c {\n        .A => [1]\n        .B => []\n    }\n}\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "v9": {
+    "source": "namespace v9\n\npub enum C { A, B }\npub fn f(c: C) -> C {\n    match c {\n        .A => .B\n    }\n}\n",
+    "code": "non_exhaustive_match",
+    "message": "no arm matches `B`; add an arm for each, or a `_ =>` arm",
+    "at": [
+      60,
+      92
+    ],
+    "fixes": {
+      "Add the missing arm": {
+        "text": "namespace v9\n\npub enum C { A, B }\npub fn f(c: C) -> C {\n    match c {\n        .A => .B\n        .B => .A\n    }\n}\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "v10": {
+    "source": "namespace v10\n\npub enum C { A, B }\npub fn f(c: C) {\n    for i in 0..3 {\n        match c {\n            .A => {}\n        }\n    }\n}\n",
+    "code": "non_exhaustive_match",
+    "message": "no arm matches `B`; add an arm for each, or a `_ =>` arm",
+    "at": [
+      80,
+      120
+    ],
+    "fixes": {
+      "Add the missing arm": {
+        "text": "namespace v10\n\npub enum C { A, B }\npub fn f(c: C) {\n    for i in 0..3 {\n        match c {\n            .A => {}\n            .B => {}\n        }\n    }\n}\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "t1": {
+    "source": "namespace t1\n\npub struct X { a: u64 }\nfn g() -> u64 fails { X } { fail X { a: 1 } }\npub fn f() -> u64 { g() }\n",
+    "code": "unhandled_failure",
+    "message": "`t1.g` raises `t1.X`, which is not handled here — write `try ...`, or handle them with `catch`",
+    "at": [
+      104,
+      107
+    ],
+    "fixes": {
+      "Add `X` to `fails`": {
+        "text": "namespace t1\n\npub struct X { a: u64 }\nfn g() -> u64 fails { X } { fail X { a: 1 } }\npub fn f() -> u64 fails { X } { g()? }\n",
+        "preferred": true,
+        "compiles": true
+      },
+      "Handle it with `try` … `catch`": {
+        "text": "namespace t1\n\npub struct X { a: u64 }\nfn g() -> u64 fails { X } { fail X { a: 1 } }\npub fn f() -> u64 { try { g()? } catch { X { .. } => 0 } }\n",
+        "preferred": false,
+        "compiles": true
+      }
+    }
+  },
+  "t2": {
+    "source": "namespace t2\n\npub struct X { a: u64 }\nfn g() -> u64 fails { X } { fail X { a: 1 } }\npub fn f() -> u64 {\n    let n = g()\n    n + 1\n}\n",
+    "code": "unhandled_failure",
+    "message": "`t2.g` raises `t2.X`, which is not handled here — write `try ...`, or handle them with `catch`",
+    "at": [
+      116,
+      119
+    ],
+    "fixes": {
+      "Add `X` to `fails`": {
+        "text": "namespace t2\n\npub struct X { a: u64 }\nfn g() -> u64 fails { X } { fail X { a: 1 } }\npub fn f() -> u64 fails { X } {\n    let n = g()?\n    n + 1\n}\n",
+        "preferred": true,
+        "compiles": true
+      },
+      "Handle it with `try` … `catch`": {
+        "text": "namespace t2\n\npub struct X { a: u64 }\nfn g() -> u64 fails { X } { fail X { a: 1 } }\npub fn f() -> u64 {\n    let n = try { g()? } catch { X { .. } => 0 }\n    n + 1\n}\n",
+        "preferred": false,
+        "compiles": true
+      }
+    }
+  },
+  "t3": {
+    "source": "namespace t3\n\npub struct X { a: u64 }\nfn g() fails { X } { fail X { a: 1 } }\npub fn f() {\n    g()\n}\n",
+    "code": "unhandled_failure",
+    "message": "`t3.g` raises `t3.X`, which is not handled here — write `try ...`, or handle them with `catch`",
+    "at": [
+      94,
+      97
+    ],
+    "fixes": {
+      "Add `X` to `fails`": {
+        "text": "namespace t3\n\npub struct X { a: u64 }\nfn g() fails { X } { fail X { a: 1 } }\npub fn f() fails { X } {\n    g()?\n}\n",
+        "preferred": true,
+        "compiles": true
+      },
+      "Handle it with `try` … `catch`": {
+        "text": "namespace t3\n\npub struct X { a: u64 }\nfn g() fails { X } { fail X { a: 1 } }\npub fn f() {\n    try { g()? } catch { X { .. } => {} }\n}\n",
+        "preferred": false,
+        "compiles": true
+      }
+    }
+  },
+  "t4": {
+    "source": "namespace t4\n\npub struct X { a: u64 }\nfn g() -> str fails { X } { fail X { a: 1 } }\npub fn f() -> Option<str> { .Some(g()) }\n",
+    "code": "unhandled_failure",
+    "message": "`t4.g` raises `t4.X`, which is not handled here — write `try ...`, or handle them with `catch`",
+    "at": [
+      118,
+      121
+    ],
+    "fixes": {
+      "Add `X` to `fails`": {
+        "text": "namespace t4\n\npub struct X { a: u64 }\nfn g() -> str fails { X } { fail X { a: 1 } }\npub fn f() -> Option<str> fails { X } { .Some(g()?) }\n",
+        "preferred": true,
+        "compiles": true
+      },
+      "Handle it with `try` … `catch`": {
+        "text": "namespace t4\n\npub struct X { a: u64 }\nfn g() -> str fails { X } { fail X { a: 1 } }\npub fn f() -> Option<str> { .Some(try { g()? } catch { X { .. } => \"\" }) }\n",
+        "preferred": false,
+        "compiles": true
+      }
+    }
+  },
+  "t5": {
+    "source": "namespace t5\n\npub struct X { a: u64 }\nfn g() -> u64 fails { X } { fail X { a: 1 } }\npub fn f() -> u64 {\n    let _ = g()\n    3\n}\n",
+    "code": "unhandled_failure",
+    "message": "`t5.g` raises `t5.X`, which is not handled here — write `try ...`, or handle them with `catch`",
+    "at": [
+      116,
+      119
+    ],
+    "fixes": {
+      "Add `X` to `fails`": {
+        "text": "namespace t5\n\npub struct X { a: u64 }\nfn g() -> u64 fails { X } { fail X { a: 1 } }\npub fn f() -> u64 fails { X } {\n    let _ = g()?\n    3\n}\n",
+        "preferred": true,
+        "compiles": true
+      },
+      "Handle it with `try` … `catch`": {
+        "text": "namespace t5\n\npub struct X { a: u64 }\nfn g() -> u64 fails { X } { fail X { a: 1 } }\npub fn f() -> u64 {\n    let _ = try { g()? } catch { X { .. } => 0 }\n    3\n}\n",
+        "preferred": false,
+        "compiles": true
+      }
+    }
+  },
+  "t6": {
+    "source": "namespace t6\n\npub struct X { a: u64 }\nfn g() -> u64 fails { X } { fail X { a: 1 } }\npub fn f() -> u64 {\n    1 + g()\n}\n",
+    "code": "unhandled_failure",
+    "message": "`t6.g` raises `t6.X`, which is not handled here — write `try ...`, or handle them with `catch`",
+    "at": [
+      112,
+      115
+    ],
+    "fixes": {
+      "Add `X` to `fails`": {
+        "text": "namespace t6\n\npub struct X { a: u64 }\nfn g() -> u64 fails { X } { fail X { a: 1 } }\npub fn f() -> u64 fails { X } {\n    1 + g()?\n}\n",
+        "preferred": true,
+        "compiles": true
+      },
+      "Handle it with `try` … `catch`": {
+        "text": "namespace t6\n\npub struct X { a: u64 }\nfn g() -> u64 fails { X } { fail X { a: 1 } }\npub fn f() -> u64 {\n    1 + try { g()? } catch { X { .. } => 0 }\n}\n",
+        "preferred": false,
+        "compiles": true
+      }
+    }
+  },
+  "v11": {
+    "source": "namespace v11\n\npub enum C { A, B }\npub struct P { n: u64 }\npub fn f(c: C) -> P {\n    match c {\n        .A => P { n: 1 }\n    }\n}\n",
+    "code": "non_exhaustive_match",
+    "message": "no arm matches `B`; add an arm for each, or a `_ =>` arm",
+    "at": [
+      85,
+      125
+    ],
+    "fixes": {
+      "Add the missing arm": {
+        "text": "namespace v11\n\npub enum C { A, B }\npub struct P { n: u64 }\npub fn f(c: C) -> P {\n    match c {\n        .A => P { n: 1 }\n        .B => P { }\n    }\n}\n",
+        "preferred": false,
+        "compiles": false
+      }
+    }
+  },
+  "v12": {
+    "source": "namespace v12\n\npub enum C { A, B }\npub enum W { X(u64), Y(str) }\npub fn f(c: C) -> W {\n    match c {\n        .A => .X(1)\n    }\n}\n",
+    "code": "non_exhaustive_match",
+    "message": "no arm matches `B`; add an arm for each, or a `_ =>` arm",
+    "at": [
+      91,
+      126
+    ],
+    "fixes": {
+      "Add the missing arm": {
+        "text": "namespace v12\n\npub enum C { A, B }\npub enum W { X(u64), Y(str) }\npub fn f(c: C) -> W {\n    match c {\n        .A => .X(1)\n        .B => {}\n    }\n}\n",
+        "preferred": false,
+        "compiles": false
+      }
+    }
+  },
+  "v13": {
+    "source": "namespace v13\n\npub enum C { A, B }\npub fn f(v: Vec<C>) -> Vec<u64> {\n    v.map({ c => match c {\n        .A => 1\n    } })\n}\n",
+    "code": "non_exhaustive_match",
+    "message": "no arm matches `B`; add an arm for each, or a `_ =>` arm",
+    "at": [
+      86,
+      117
+    ],
+    "fixes": {
+      "Add the missing arm": {
+        "text": "namespace v13\n\npub enum C { A, B }\npub fn f(v: Vec<C>) -> Vec<u64> {\n    v.map({ c => match c {\n        .A => 1\n        .B => 0\n    } })\n}\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "v14": {
+    "source": "namespace v14\n\npub enum C { A, B }\npub fn f(c: C, x: bool) -> str {\n    if x {\n        \"a\"\n    } else if match c { .A => true } {\n        \"b\"\n    } else {\n        \"c\"\n    }\n}\n",
+    "code": "non_exhaustive_match",
+    "message": "no arm matches `B`; add an arm for each, or a `_ =>` arm",
+    "at": [
+      105,
+      127
+    ],
+    "fixes": {
+      "Add the missing arm": {
+        "text": "namespace v14\n\npub enum C { A, B }\npub fn f(c: C, x: bool) -> str {\n    if x {\n        \"a\"\n    } else if match c { .A => true, .B => false } {\n        \"b\"\n    } else {\n        \"c\"\n    }\n}\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "v15": {
+    "source": "namespace v15\n\npub enum C { A, B }\npub fn g(n: u64) -> u64 { n }\npub fn f(c: C) -> u64 { g(match c { .A => 1 }) }\n",
+    "code": "non_exhaustive_match",
+    "message": "no arm matches `B`; add an arm for each, or a `_ =>` arm",
+    "at": [
+      91,
+      110
+    ],
+    "fixes": {
+      "Add the missing arm": {
+        "text": "namespace v15\n\npub enum C { A, B }\npub fn g(n: u64) -> u64 { n }\npub fn f(c: C) -> u64 { g(match c { .A => 1, .B => 0 }) }\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "v16": {
+    "source": "namespace v16\n\npub enum C { A, B }\ntest \"x\" {\n    let c: C = .A\n    match c {\n        .A => assert true\n    }\n}\n",
+    "code": "non_exhaustive_match",
+    "message": "no arm matches `B`; add an arm for each, or a `_ =>` arm",
+    "at": [
+      68,
+      109
+    ],
+    "fixes": {
+      "Add the missing arm": {
+        "text": "namespace v16\n\npub enum C { A, B }\ntest \"x\" {\n    let c: C = .A\n    match c {\n        .A => assert true\n        .B => {}\n    }\n}\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  }
+}

@@ -77,10 +77,89 @@ priv fn show_decls(mut out: std.bytes.Bytes, parsed: server.Parsed) {
     }
 }
 
+priv fn sorted(move list: Vec<str>) -> Vec<str> {
+    list.sort()
+    list
+}
+
+priv fn at(ws: server.Workspace, id: server.DeclId) -> str {
+    let d = ws.decl(id)
+    "${std.path.file_name(ws.files[id.file].path) ?? ""}:${if d.line is .Some(n) { n } else { d.name_span.s }}:${d.full}"
+}
+
+priv fn show_index(mut out: std.bytes.Bytes, ws: server.Workspace) {
+    let lines: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    ws.for_each_name { full, id =>
+        lines.push("name $full ${at(ws, id)}")
+        if ws.is_namespace(full) { lines.push("below $full ${std.text.join(sorted(["$x" for x in ws.below(full)]), " ")}") }
+    }
+    for slot in 0..ws.files.len() {
+        let f = ws.files[slot]
+        if f.path.is_empty() || f.library { continue }
+        lines.push("package ${f.path} ${ws.package_of(f.path)}")
+        for i in 0..f.decls.len() {
+            let d = f.decls[i]
+            let id = server.DeclId { file: slot, index: i }
+            let site = ws.site_of(id)
+            if seen.insert("owned ${d.owner}") { lines.push("owned ${d.owner} ${std.text.join([at(ws, x) for x in ws.owned_by(d.owner)], " ")}") }
+            if seen.insert("short ${d.short}") { lines.push("short ${d.short} ${std.text.join([at(ws, x) for x in ws.with_short(d.short)], " ")}") }
+            let types = [p.ty.clone() for p in d.params]
+            for p in d.fields { types.push(p.ty.clone()) }
+            types.push(d.ret.clone())
+            types.push(d.ty.clone())
+            for t in types {
+                if t.is_unknown() || !seen.insert("type ${t.to_text()} in ${site.scope}") { continue }
+                lines.push("type ${t.to_text()} in ${site.scope}: ${ws.head(t, site)}: ${std.text.join([at(ws, x) for x in ws.methods(t, site)], " ")}")
+            }
+        }
+    }
+    lines.push("enums ${std.text.join(sorted([at(ws, x) for x in ws.known_enums()]), " ")}")
+    lines.push("failures ${std.text.join(sorted([ws.decl(x).full.clone() for x in ws.known_failures()]), " ")}")
+    lines.push("needs ${std.text.join(ws.dependencies(), " ")}")
+    lines.sort()
+    for i in 0..lines.len() {
+        if i == 0 || lines[i] != lines[i - 1] { out.push_str("${lines[i]}\n") }
+    }
+}
+
+/// Reads all files as one program, with files coming, going and changing on the way.
+priv fn index(list: [str], skill: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let ws = server.Workspace.new()
+    let texts = [std.sys.Fs.read_text(path) ?? "" for path in list]
+    let started = std.sys.Clock.now()
+    for i in 0..list.len() { ws.set(list[i], texts[i].clone(), false, .None) }
+    let deps = ws.dependencies()
+    let others: Vec<str> = [d.clone() for d in deps if d != "std"]
+    if deps.contains("std") { ws.put(server.read_library("$skill/std.sig", std.sys.Fs.read_text("$skill/std.sig") ?? "", [])) }
+    if others.len() > 0 { ws.put(server.read_library("$skill/pkg.sig", std.sys.Fs.read_text("$skill/pkg.sig") ?? "", others)) }
+    ws.settle()
+    std.sys.Stdio.eprintln("index ${(std.sys.Clock.now() - started) / 1000} us")
+    let out = std.bytes.Bytes.new()
+    show_index(mut out, ws)
+    for i in 0..list.len() { if i % 3 == 0 { ws.remove(list[i]) } }
+    for i in 0..list.len() {
+        if i % 4 == 1 {
+            let half: u64 = texts[i].len() / 2
+            while !texts[i].is_char_boundary(half) { half += 1 }
+            ws.set(list[i], texts[i][..half].clone(), true, .None)
+        }
+    }
+    ws.settle()
+    out.push_str("== part\n")
+    show_index(mut out, ws)
+    for i in 0..list.len() { if i % 3 == 0 || i % 4 == 1 { ws.set(list[i], texts[i].clone(), false, .None) } }
+    ws.settle()
+    out.push_str("== again\n")
+    show_index(mut out, ws)
+    std.sys.Stdio.write_out(out)?
+}
+
 pub fn main() fails { std.sys.IoError } {
     provide { std.sys.Host } {
         let args = std.os.args()
         let list = std.sys.Fs.read_text(args[1]) ?? ""
+        if args[0] == "index" { return index(list.lines(), args[2])? }
         let out = std.bytes.Bytes.new()
         for path in list.lines() {
             let text = std.sys.Fs.read_text(path) ?? ""

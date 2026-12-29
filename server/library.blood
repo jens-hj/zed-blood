@@ -1,0 +1,36 @@
+/// The toolchain's lists of signatures: `std.sig`, and `pkg.sig` for the packages that come with it.
+namespace server
+
+/// Reads a list, which has one signature per line. `packages` says which ones to take; without any, all are taken.
+pub fn read_library(path: str, text: str, packages: [str]) -> SourceFile {
+    let kept: Vec<u64> = []
+    let out = std.bytes.Bytes.new()
+    let n: u64 = 0
+    // Where each kept line starts in `out`.
+    let starts: Vec<u64> = []
+    for line in std.text.split_views(text, "\n") {
+        n += 1
+        if line.is_empty() || line.starts_with("#") || !is_of(line, packages) { continue }
+        kept.push(n - 1)
+        starts.push(out.len())
+        out.push_str(line)
+        out.push_str("\n")
+    }
+    let decls = parse(std.bytes.Bytes.into_str_lossy(move out)).decls
+    let written = decls.len()
+    for d in mut decls {
+        // So that names of the library have somewhere to go.
+        let at = std.slice.partition_point(starts) { s => s <= d.span.s }
+        d.line = if at > 0 { .Some(kept[at - 1]) } else { .None }
+    }
+    SourceFile { path: "$path", library: true, decls, written }
+}
+
+/// Whether a signature belongs to one of these packages.
+priv fn is_of(line: str, packages: [str]) -> bool {
+    if packages.is_empty() { return true }
+    for p in packages {
+        if line.contains(" $p.") || (line.starts_with("impl") && line.contains("$p.")) { return true }
+    }
+    false
+}

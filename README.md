@@ -98,6 +98,12 @@ cargo test
 cd grammar && tree-sitter test
 ```
 
+The tests put a stand-in in the place of `blood`. To compare it with a real toolchain, which is worth doing for each new release of Blood:
+
+```sh
+BLOOD_REAL=~/.blood/bin/blood node --test server/test/real.test.mjs
+```
+
 `extension.toml` pins the grammar to a commit of this repository. After changing `grammar/`, commit it, then put the new hash in `rev`.
 
 ## License

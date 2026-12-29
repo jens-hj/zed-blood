@@ -1,69 +1,11 @@
 // The whole server as the editor runs it, in front of a stand-in for `blood`.
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
-import { afterEach, test } from 'node:test'
-import { pathToFileURL } from 'node:url'
-import { Connection } from '../rpc.mjs'
+import { test } from 'node:test'
 import { applyChanges } from '../text.mjs'
 import { here } from './helpers.mjs'
-
-const cleanup = []
-afterEach(async () => {
-  for (const f of cleanup.splice(0)) await f()
-})
-
-async function open(text, { blood = path.join(here, 'fixture/blood'), options = {}, onPath = true } = {}) {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'blood-lsp-')))
-  const log = path.join(dir, 'log')
-  const file = path.join(dir, 'main.blood')
-  fs.writeFileSync(log, '')
-  fs.writeFileSync(file, text)
-  const child = spawn(process.execPath, [path.join(here, '../main.mjs'), '--blood', blood], {
-    stdio: ['pipe', 'pipe', 'inherit'],
-    env: { ...process.env, BLOOD_LOG: log, BLOOD_HOME: path.join(here, 'fixture'), PATH: onPath ? path.dirname(blood) + path.delimiter + process.env.PATH : path.dirname(process.execPath) },
-  })
-  const exited = new Promise(r => child.on('exit', r))
-  cleanup.push(() => (child.kill(), exited), () => fs.rmSync(dir, { recursive: true }))
-  const seen = []
-  const waiting = []
-  const rpc = new Connection(child.stdout, child.stdin, m => {
-    if (m.id !== undefined) return rpc.send({ id: m.id, result: null })
-    seen.push(m)
-    for (const w of [...waiting]) if (w.test(m)) waiting.splice(waiting.indexOf(w), 1), w.resolve(m.params)
-  })
-  const uri = pathToFileURL(file).href
-  const s = {
-    rpc, file, uri, exited, version: 1, seen,
-    heard: () => fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)),
-    /** The next message (or one already seen) that passes. */
-    until(test) {
-      const old = seen.find(test)
-      if (old) return Promise.resolve(old.params)
-      return new Promise((resolve, reject) => {
-        waiting.push({ test, resolve })
-        setTimeout(reject, 8000, new Error('timed out')).unref()
-      })
-    },
-    diagnostics: test => s.until(m => m.method === 'textDocument/publishDiagnostics' && test(m.params.diagnostics)).then(p => p.diagnostics),
-    change(contentChanges) {
-      rpc.notify('textDocument/didChange', { textDocument: { uri, version: ++s.version }, contentChanges })
-    },
-    async ask(method, line, character, more) {
-      const reply = await rpc.request(method, { textDocument: { uri }, position: { line, character }, ...more })
-      if (reply.error) throw new Error(reply.error.message)
-      return reply.result
-    },
-  }
-  s.init = (await rpc.request('initialize', { rootUri: pathToFileURL(dir).href, capabilities: { textDocument: { completion: { completionItem: { snippetSupport: true } } } }, initializationOptions: options })).result
-  rpc.notify('initialized', {})
-  rpc.notify('textDocument/didOpen', { textDocument: { uri, languageId: 'blood', version: 1, text } })
-  return s
-}
-
-const insert = (line, character, text) => ({ range: { start: { line, character }, end: { line, character } }, text })
+import { insert, later, open, sleep } from './session.mjs'
 
 test('joins compiler errors with lint findings', async () => {
   const s = await open('namespace a\nfn f() {\n    // é\n    let unused = 1\n    bad\n}\n')
@@ -81,7 +23,7 @@ test('joins compiler errors with lint findings', async () => {
 test('lint can be turned off', async () => {
   const s = await open('namespace a\nfn f() { let unused = 1 }\n', { options: { lint: false } })
   assert.deepEqual(await s.diagnostics(() => true), [])
-  await new Promise(r => setTimeout(r, 300))
+  await sleep(300)
   assert.ok(!s.seen.some(m => m.params.diagnostics?.length))
 })
 
@@ -148,7 +90,7 @@ test('works without a toolchain, and says so once', async () => {
 test('mentions a toolchain the shell cannot find, once', async () => {
   const told = path.join(here, '../.told-about-path')
   fs.rmSync(told, { force: true })
-  cleanup.push(() => fs.rmSync(told, { force: true }))
+  later(() => fs.rmSync(told, { force: true }))
   const first = await open('namespace a\n', { onPath: false })
   assert.match((await first.until(m => m.method === 'window/showMessage')).message, /on your PATH/)
   const second = await open('namespace a\n', { onPath: false })
@@ -163,7 +105,7 @@ test('leaves with the editor and takes the native server along', async () => {
   await s.rpc.request('shutdown', null)
   s.rpc.notify('exit')
   assert.equal(await s.exited, 0)
-  await new Promise(r => setTimeout(r, 400))
+  await sleep(400)
   assert.throws(() => process.kill(start, 0))
 })
 

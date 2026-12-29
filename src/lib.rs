@@ -223,3 +223,20 @@ fn flag(settings: Option<&Value>, key: &str) -> Option<bool> {
 }
 
 zed::register_extension!(Blood);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn installs_every_file_of_the_server() {
+        let mut files: Vec<_> = fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/server"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.ends_with(".mjs"))
+            .collect();
+        files.sort();
+        let installed: Vec<_> = SERVER.iter().map(|(name, _)| *name).collect();
+        assert_eq!(installed, files);
+    }
+}

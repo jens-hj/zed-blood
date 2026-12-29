@@ -24,7 +24,7 @@ const dashes = argv.indexOf('--')
 const nativeArgs = dashes >= 0 ? argv.slice(dashes + 1) : ['lsp']
 
 const settings = { lint: true, format: true, inlay_hints: { types: true, arguments: true } }
-const ws = new Workspace()
+const ws = new Workspace({ log: m => log(m, 2) })
 /** Open documents: `{uri, version, text, sent, lint, timer}`, keyed by path. */
 const docs = new Map()
 /** What the native server last said about each file. */
@@ -40,13 +40,38 @@ const ready = new Promise(resolve => {
 
 const editor = new Connection(process.stdin, process.stdout, message => {
   if (message.method === undefined) return
-  if (message.id === undefined) return onNotification(message.method, message.params ?? {})
+  if (message.id === undefined) return guard(message.method, () => onNotification(message.method, message.params ?? {}))
   onRequest(message.method, message.params ?? {}).then(
     result => editor.send({ id: message.id, result: result ?? null }),
     error => editor.send({ id: message.id, error: { code: error.code ?? -32603, message: error.message } }),
   )
 })
 process.stdin.on('end', () => quit(1))
+
+/** Runs what nobody waits for an answer from: a failure is logged, and ends there. */
+function guard(what, run) {
+  const failed = e => oops(what, e)
+  try {
+    const r = run()
+    return typeof r?.catch === 'function' ? r.catch(failed) : r
+  } catch (e) {
+    failed(e)
+  }
+}
+
+function oops(what, error) {
+  log(`${what} failed: ${String(error?.stack ?? error).split('\n').slice(0, 5).join('\n')}`, 1)
+}
+
+// The last resort, for what no `guard` covers. A server that keeps failing here is broken: let the editor restart it.
+const strays = []
+for (const event of ['uncaughtException', 'unhandledRejection']) {
+  process.on(event, error => {
+    oops(event, error)
+    strays.push(Date.now())
+    if (strays.length > 20 && strays.at(-1) - strays.at(-21) < 10_000) quit(1)
+  })
+}
 
 const log = (message, type = 3) => editor.notify('window/logMessage', { type, message: `blood: ${message}` })
 const fail = message => Object.assign(new Error(message), { code: -32803 })
@@ -89,7 +114,7 @@ async function initialize(params) {
   configure(params.initializationOptions)
   native = new Native({
     bin, args: nativeArgs, cwd: fs.existsSync(root) ? root : process.cwd(),
-    on: { message: onNative, ready: resync, down: onDown, log },
+    on: { message: (m, rpc) => guard('blood lsp', () => onNative(m, rpc)), ready: resync, down: onDown, log },
   })
   const [reply] = await Promise.all([
     native.start({ ...params, capabilities: { ...client, general: { ...client.general, positionEncodings: ['utf-16'] } } }),
@@ -189,6 +214,33 @@ function onNotification(method, params) {
     return checkPath()
   }
   if (method === '$/cancelRequest' || method === '$/setTrace') return
+  if (method === 'textDocument/didChange') return edited(params)
+  try {
+    note(method, params)
+  } finally {
+    // Whatever goes wrong here, the compiler's view stays right.
+    native?.notify(method, params)
+  }
+}
+
+function edited(params) {
+  const p = pathOf(params.textDocument.uri)
+  const doc = docs.get(p)
+  if (!doc) return
+  for (const c of params.contentChanges) {
+    if (c.range) {
+      const table = new Lines(doc.text)
+      shift(doc, table.offset(c.range.start), table.offset(c.range.end), c.text.length)
+    } else doc.lint = []
+    doc.text = applyChanges(doc.text, [c])
+  }
+  doc.version = params.textDocument.version
+  clearTimeout(doc.timer)
+  doc.timer = setTimeout(() => guard('flush', () => flush(doc)), SEND_DELAY)
+  ws.set(p, doc.text, true)
+}
+
+function note(method, params) {
   if (method === 'workspace/didChangeConfiguration') {
     configure(params.settings)
     if (client.workspace?.inlayHint?.refreshSupport) editor.request('workspace/inlayHint/refresh')
@@ -198,29 +250,13 @@ function onNotification(method, params) {
     const doc = { uri, version, text, sent: text, lint: [], timer: null }
     docs.set(p, doc)
     ws.set(p, text, true)
-    ready.then(() => lint(p))
-  } else if (method === 'textDocument/didChange') {
-    const p = pathOf(params.textDocument.uri)
-    const doc = docs.get(p)
-    if (!doc) return
-    for (const c of params.contentChanges) {
-      if (c.range) {
-        const table = new Lines(doc.text)
-        shift(doc, table.offset(c.range.start), table.offset(c.range.end), c.text.length)
-      } else doc.lint = []
-      doc.text = applyChanges(doc.text, [c])
-    }
-    doc.version = params.textDocument.version
-    ws.set(p, doc.text, true)
-    clearTimeout(doc.timer)
-    doc.timer = setTimeout(flush, SEND_DELAY, doc)
-    return
+    guard('lint', () => ready.then(() => lint(p)))
   } else if (method === 'textDocument/didSave') {
     const p = pathOf(params.textDocument.uri)
     const doc = docs.get(p)
     if (doc) flush(doc)
     if (ws.files.get(p)?.manifest) loadLibrary()
-    lint(p)
+    guard('lint', () => lint(p))
   } else if (method === 'textDocument/didClose') {
     const p = pathOf(params.textDocument.uri)
     const doc = docs.get(p)
@@ -228,9 +264,8 @@ function onNotification(method, params) {
     docs.delete(p)
     const file = ws.files.get(p)
     if (file) file.open = false
-    ws.read(p)
-  } else if (method === 'workspace/didChangeWatchedFiles') onDisk(params.changes)
-  native?.notify(method, params)
+    guard('read', () => ws.read(p))
+  } else if (method === 'workspace/didChangeWatchedFiles') guard(method, () => onDisk(params.changes))
 }
 
 function watch() {

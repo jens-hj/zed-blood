@@ -134,9 +134,10 @@ export function callAt(infer, b, cx) {
 /** Position of token `i` among the comma-separated entries after the bracket at `b`. */
 export function argIndex(ts, b, i) {
   let n = 0
+  i = Math.min(i, ts.length)
   for (let j = b + 1; j < i; ) {
     if (ts[j].t === ',' && ts[j].k === 'p') n++
-    j = ts[j].k === 'p' && '([{'.includes(ts[j].t) ? skip(ts, j, i + 1) : j + 1
+    j = ts[j].k === 'p' && '([{'.includes(ts[j].t) ? skip(ts, j, i) : j + 1
   }
   return n
 }

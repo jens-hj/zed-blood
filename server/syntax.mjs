@@ -15,8 +15,13 @@ import { code, lex, skip, skipAngles } from './lexer.mjs'
 const ITEM = new Set(['fn', 'struct', 'enum', 'const', 'type', 'trait', 'impl', 'service', 'layer', 'bundle', 'test', 'prop', 'namespace'])
 const MODIFIER = new Set(['pub', 'priv', 'linear', 'shareable', 'extern'])
 
-/** Parses one type at `i`. Returns the type (null when unreadable) and the index after it. */
+/** Parses one type at `i`. Returns the type (null when unreadable) and the index after it, at most `end`. */
 export function parseType(ts, i, end = ts.length) {
+  const r = typeAt(ts, i, end)
+  return r.i <= end ? r : { type: r.type, i: end }
+}
+
+function typeAt(ts, i, end) {
   let mode = ''
   while (i < end && ts[i].k === 'id' && ['mut', 'move', 'view', 'dyn'].includes(ts[i].t)) mode = ts[i++].t
   const t = ts[i]
@@ -34,7 +39,10 @@ export function parseType(ts, i, end = ts.length) {
     i = close
   } else if (t.t === '|' || t.t === '||') {
     let j = i + 1
-    if (t.t === '|') while (j < end && ts[j].t !== '|') j++
+    if (t.t === '|') {
+      while (j < end && ts[j].t !== '|') j++
+      if (j >= end) return { type: null, i: end }
+    }
     const parts = t.t === '|' ? typeList(ts, i + 1, j) : []
     i = t.t === '|' ? j + 1 : j
     if (ts[i]?.t === '->') return arrow(ts, i, end, parts, mode)

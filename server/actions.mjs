@@ -158,6 +158,7 @@ function clause(file, d, kind, names) {
   const { ts } = file
   let i = ts.findIndex(t => t.s >= d.ne)
   while (ts[i] && ts[i].t !== '(') i++
+  if (!ts[i]) return null
   i = skip(ts, i)
   const later = kind === 'needs' ? ['fails', 'requires', 'ensures'] : ['requires', 'ensures']
   for (; ts[i] && ts[i].s < d.headEnd; i = '([{'.includes(ts[i].t) ? skip(ts, i) : i + 1) {

@@ -1,6 +1,7 @@
 // The source index: every `.blood` file under the workspace roots, plus the toolchain's signature lists.
 import fs from 'node:fs'
 import path from 'node:path'
+import { code, lex } from './lexer.mjs'
 import { parse, show } from './syntax.mjs'
 
 const SKIP = new Set(['node_modules', 'target', 'dist', 'build', 'zig-out'])
@@ -11,7 +12,12 @@ const MAX_BYTES = 2_000_000
 const MODULES = { str: ['std.text', 'std.str'], bool: ['std.bool'], buf: ['std.buf'] }
 
 export class Workspace {
-  constructor() {
+  parse = parse
+  /** Files that could not be parsed, each mentioned once. */
+  broken = new Set()
+
+  constructor({ log = () => {} } = {}) {
+    this.log = log
     /** @type {Map<string, ReturnType<typeof parse> & {path: string, open: boolean}>} */
     this.files = new Map()
     this.library = []
@@ -55,11 +61,28 @@ export class Workspace {
   }
 
   set(p, text, open) {
-    const parsed = parse(text)
+    const parsed = this.parsed(p, text)
     for (const d of parsed.decls) d.file = p
     const derived = parsed.decls.flatMap(d => (d.kind === 'struct' && d.derives.includes('sql.Table') ? tableFunctions(d) : []))
     this.files.set(p, Object.assign(parsed, { path: p, open, derived }))
     this.index = null
+  }
+
+  /** One file nobody foresaw must not cost the others their index: it keeps the declarations it had. */
+  parsed(p, text) {
+    try {
+      const parsed = this.parse(text)
+      this.broken.delete(p)
+      return parsed
+    } catch (e) {
+      if (!this.broken.has(p)) this.log(`cannot read ${p}: ${e.message}`)
+      this.broken.add(p)
+      const old = this.files.get(p)
+      const all = lex(text)
+      // Bodies are token ranges of the old text.
+      for (const d of old?.decls ?? []) d.body = null
+      return { text, all, ts: code(all), decls: old?.decls ?? [], manifest: old?.manifest ?? false }
+    }
   }
 
   remove(p) {

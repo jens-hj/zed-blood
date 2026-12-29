@@ -18,7 +18,7 @@ function matches(query, source) {
   for (const line of out.split('\n')) {
     const pattern = /^ {2}pattern: (\d+)/.exec(line)
     if (pattern) found.push({ pattern: +pattern[1], names: {}, rows: {} })
-    const capture = /^ {4}capture: \d+ - ([\w-]+), start: \((\d+), \d+\).*?(?:text: `(.*)`)?$/.exec(line)
+    const capture = /^ {4}capture: (?:\d+ - )?([\w-]+), start: \((\d+), \d+\).*?(?:text: `(.*)`)?$/.exec(line)
     if (capture) {
       found.at(-1).names[capture[1]] = capture[3]
       found.at(-1).rows[capture[1]] = +capture[2]
@@ -87,4 +87,41 @@ test('only plain text gets into a shell command', { skip }, () => {
     5: ['blood-bench-file']
   })
   assert.deepEqual(buttons('namespace shop.r#type\nfn main() {}\n'), { 1: ['blood-main', 'shop.r#type'] })
+})
+
+test('names of numbers and booleans show their value while debugging', { skip }, () => {
+  const source = `namespace a
+
+fn total(items: Vec<Item>, scale: u64, label: str) -> u64 {
+    let sum: u64 = 0
+    let title: str = "x"
+    let shop = Shop { items }
+    let kind = .Big { by: 5 }
+    let text = "x \${scale}"
+    for item in items {
+        let cost = item.price * scale
+        if cost > limit { continue }
+        sum += cost
+    }
+    let ready = true
+    while ready { ready = false; label = "y"; label = other }
+    let first = ns[i]
+    maybe ?? 0
+    kind is .Small
+    label == "x"
+    kind == .Small
+    left == 3
+    give(move shop, !done, label, sum)
+}
+`
+  const found = {}
+  let scopes = 0
+  for (const { names, rows } of matches('debugger.scm', source)) {
+    if ('debug-scope' in names) scopes++
+    else (found[rows['debug-variable']] ??= new Set()).add(names['debug-variable'])
+  }
+  assert.deepEqual(Object.fromEntries(Object.entries(found).map(([row, names]) => [row, [...names].sort().join(' ')])), {
+    2: 'scale', 3: 'sum', 9: 'cost scale', 10: 'cost limit', 11: 'cost sum', 13: 'ready', 14: 'ready', 15: 'first i', 20: 'left', 21: 'done'
+  })
+  assert.ok(scopes > 3)
 })

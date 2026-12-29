@@ -1,3 +1,4 @@
+* text=auto eol=lf
 grammar/src/parser.c linguist-generated
 grammar/src/*.json linguist-generated
 grammar/src/tree_sitter/* linguist-generated

@@ -66,9 +66,11 @@ jobs:
           version=$(sed -n 's/^ *toolchain: "\(.*\)"$/\1/p' server/package.blood)
           mkdir blood && cd blood
           curl -fsSL --retry 3 -o "$ARCHIVE" "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-$ARCHIVE"
-          echo "$SHA256  $ARCHIVE" | shasum -a 256 -c -
-          case "$ARCHIVE" in *.zip) unzip -q "$ARCHIVE" ;; *) tar -xzf "$ARCHIVE" ;; esac
-          pwd >> "$GITHUB_PATH"
+          test "$(openssl dgst -sha256 -r "$ARCHIVE" | cut -d ' ' -f 1)" = "$SHA256"
+          case "$ARCHIVE" in
+            *.zip) unzip -q "$ARCHIVE" && cygpath -w "$PWD" >> "$GITHUB_PATH" ;;
+            *) tar -xzf "$ARCHIVE" && pwd >> "$GITHUB_PATH" ;;
+          esac
 
       - name: Check, lint and test
         working-directory: server

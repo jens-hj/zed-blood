@@ -266,8 +266,11 @@ pub fn skill_dir(blood: str, home: str, pinned: str) -> Option<str> needs { std.
     if !pinned.is_empty() { dirs.push(std.path.join(dir_of(place), if pinned.starts_with("v") { "$pinned" } else { "v$pinned" })) }
     dirs.append_move([place, dir_of(place), std.path.join(home, "default")])
     for dir in dirs {
-        let skill = std.path.join(dir, "share/skill")
-        if std.sys.Fs.exists(std.path.join(skill, "std.sig")) ?? false { return .Some(skill) }
+        // The second is how the archive for Windows is laid out.
+        for below in ["share/skill", "share/blood/skill"] {
+            let skill = std.path.join(dir, below)
+            if std.sys.Fs.exists(std.path.join(skill, "std.sig")) ?? false { return .Some(skill) }
+        }
     }
     .None
 }

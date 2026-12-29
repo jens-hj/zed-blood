@@ -108,6 +108,14 @@ test "a program holds the files the compiler reads" {
     }
 }
 
+test "finds the library of a toolchain laid out for Windows" {
+    provide { std.sys.MemFs } {
+        place([("/t/bin/blood.exe", ""), ("/t/share/blood/skill/std.sig", "")])?
+        assert server.skill_dir("/t/bin/blood.exe", "/home", "") == .Some("/t/share/blood/skill")
+        assert server.skill_dir("/u/bin/blood.exe", "/home", "") is .None
+    }
+}
+
 test "links are not followed" {
     provide { std.sys.MemFs } {
         place([("/p/package.blood", PACKAGE), ("/p/a.blood", "namespace p\n"), ("/q/b.blood", "namespace q\n")])?

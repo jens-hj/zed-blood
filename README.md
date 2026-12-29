@@ -34,7 +34,7 @@ nix run github:jens-hj/zed-blood      # or `nix run .` in a clone
 | --- | --- |
 | Editing | Nothing. The extension downloads its language server once, and a `blood` when there is none on your machine. |
 | Tasks and run buttons | `blood` on the `PATH` of your login shell |
-| Running, testing, building | Clang 16 or newer, and `lld` |
+| Running, testing, building | Clang 16 or newer, and `lld`. On a Mac, [Apple clang 17 or newer](https://github.com/anomalyco/blood/issues/1926). |
 | Debugging | GDB on Linux. It shows locals and struct fields. macOS uses LLDB, which can step and show the stack but not Blood values. |
 
 The extension looks for `blood` in this order: the `toolchain` setting, `PATH`, `$BLOOD_HOME/bin`, `~/.blood/bin`, and last a download from Blood's GitHub releases. A download follows the `toolchain:` in the manifest of the folder you opened, which has to be a version number such as `0.0.26`.

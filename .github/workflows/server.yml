@@ -68,7 +68,7 @@ jobs:
           curl -fsSL --retry 3 -o "$ARCHIVE" "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-$ARCHIVE"
           test "$(openssl dgst -sha256 -r "$ARCHIVE" | cut -d ' ' -f 1)" = "$SHA256"
           case "$ARCHIVE" in
-            *.zip) unzip -q "$ARCHIVE" && cygpath -w "$PWD" >> "$GITHUB_PATH" ;;
+            *.zip) "$SYSTEMROOT/System32/tar.exe" -xf "$ARCHIVE" && cygpath -w "$PWD/bin" >> "$GITHUB_PATH" ;;
             *) tar -xzf "$ARCHIVE" && pwd >> "$GITHUB_PATH" ;;
           esac
 

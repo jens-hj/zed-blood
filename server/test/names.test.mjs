@@ -84,3 +84,17 @@ test('what a derive writes belongs to its struct, whatever the name', () => {
   const { ws } = project('namespace app\n@derive(sql.Table)\nstruct order { id: i64 }\n')
   assert.equal(ws.resolve('order.find', 'app')?.q, 'app.order.find')
 })
+
+test('the functions of a layer that takes parameters and needs services', () => {
+  const read = head => parse(`namespace a\n${head} {\n    fn go() {}\n}\nfn after() {}\n`).decls
+  for (const [head, services] of Object.entries({
+    'layer L: S': ['S'],
+    'layer L: S needs { F } fails { E }': ['S'],
+    'pub layer S.L(m: T, n: u64): S, b.R needs { F, G }': ['S', 'b.R'],
+  })) {
+    const decls = read(head)
+    assert.deepEqual(decls.map(d => d.short), ['go', 'L', 'after'], head)
+    assert.deepEqual(decls[1].services, services, head)
+    assert.equal(decls[0].parent, decls[1])
+  }
+})

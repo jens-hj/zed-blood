@@ -444,13 +444,16 @@ function item(text, ts, i, end, d, parent, decls, docs, depth) {
     return i
   }
   // struct, enum, trait, service, layer, bundle
-  while (i < end && ts[i].t !== '{' && !(ts[i].nl && ITEM.has(ts[i].t))) {
-    if (d.kind === 'layer' && ts[i].t === ':') {
+  if (d.kind === 'layer') {
+    if (ts[i]?.t === '(') i = skip(ts, i, end)
+    for (let before = ':'; i < end && ts[i].t === before; before = ',') {
       const r = parseType(ts, i + 1, end)
       if (r.type?.p) d.services.push(r.type.p)
+      i = Math.max(r.i, i + 1)
     }
-    i++
   }
+  // The braces of `needs { ... }` are not the body.
+  while (i < end && ts[i].t !== '{' && !(ts[i].nl && ITEM.has(ts[i].t))) i = (ts[i].t === 'needs' || ts[i].t === 'fails') && ts[i + 1]?.t === '{' ? skip(ts, i + 1, end) : i + 1
   headEnd(ts[i - 1]?.t === '=' ? i - 1 : i)
   if (ts[i]?.t !== '{') return i
   const close = skip(ts, i, end)

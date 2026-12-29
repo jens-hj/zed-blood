@@ -4,17 +4,17 @@
 
 [Blood](https://github.com/anomalyco/blood) for [Zed](https://zed.dev), in one extension.
 
-- **Highlighting** for the whole language, including code inside `"${...}"`. Tagged strings such as ``sql"..."`` and ``html"..."`` are highlighted as the language they hold.
+- **Highlighting** for the whole language, including code inside `"${...}"`. Tagged strings such as ``sql"..."`` and ``html"..."`` are highlighted as the language they hold. SQL needs a SQL extension; HTML has the one Zed installs by itself.
 - **Completion** of fields, methods, variants, match patterns, struct fields, types, services, layers and manifest keys, with signatures and docs. Names from other namespaces are inserted fully qualified.
 - **Errors** from the compiler as you type, and `blood lint` findings when you save.
-- **Quick fixes**: extend `needs` or `fails`, add missing arms or fields, correct a misspelled name, convert a number, pass with `mut`, and more. `blood lint --fix` is offered where it applies.
+- **Quick fixes**: extend `needs` or `fails`, add missing arms or fields, correct a misspelled name, convert a number, pass with `mut`, and more. Where `blood lint --fix` is offered, it fixes everything it can in the file.
 - **Navigation**: definition, type definition, implementations, references, call hierarchy, symbols, outline, and hover for locals and fields too.
-- **Rename** across the workspace. It refuses when it finds a use it cannot place, or when the new name already means something there, and says where.
+- **Rename** across the workspace. It refuses when it finds a use it cannot place, when the new name already means something there, and while the project is still being indexed, and says why.
 - **Inlay hints** for types and argument names, and signature help.
 - **Formatting**: indentation, trailing space and blank lines. What is inside a line stays as you wrote it. With `"hard_tabs": true` it indents with tabs.
-- **Run buttons** next to `main`, tests, props and benchmarks. Each runs exactly the item beside it, by its full name. Without a namespace, or with a `$`, a backtick or an escape in a test's title, the whole file runs instead. The other `blood` commands are tasks.
-- **Debugging**: set a breakpoint and choose `debug: blood run …` next to `main`. A `blood run` task of your own can be debugged too, with its arguments. While it is stopped, the values of numbers and booleans stand in the code; other types, parameters and variables of a `for` loop may show none.
-- **Snippets**, bracket matching, text objects and folding.
+- **Run buttons** next to every `main`, test, prop and benchmark. Each runs exactly the item beside it, by its full name. Without a namespace, or with a `$`, a backtick or an escape in a test's title, the whole file runs instead. The other `blood` commands you need every day are tasks.
+- **Debugging**: set a breakpoint and choose `debug: blood run …` next to `main`. A `blood run` task of your own can be debugged too, with its arguments. Scripts outside a package can be run, not debugged. While it is stopped, the values of numbers and booleans stand in the code; other types, parameters and variables of a `for` loop may show none.
+- **Snippets**, bracket matching, text objects and folding. Zed folds by indentation. For the server's folds, runs of comments among them, set `"document_folding_ranges": "on"`.
 
 ## Install
 
@@ -83,6 +83,12 @@ Use `toolchain`, not Zed's `lsp.blood.binary.path`. Zed runs the latter by itsel
 
 Names, completion, references and renames stay inside one program. The server finds it as the compiler does: a `workspace.blood` with its members, or the nearest `package.blood`, also when it lies above the folder you opened. A file without either is a program of its own.
 
+When you open a folder, the server reads the programs in it, and the status bar shows how far it is. Until it is done, completion can lack names. References, renames and call hierarchy wait up to 10 seconds for it. It may use 1 GB of memory. A program that needs more is read as far as that goes, and a message says so. References can then miss uses, and only locals can be renamed. To give it more, set:
+
+```json
+{ "lsp": { "blood": { "binary": { "env": { "NODE_OPTIONS": "--max-old-space-size=2048" } } } } }
+```
+
 | Path | Holds |
 | --- | --- |
 | `grammar/` | The Tree-sitter grammar, from [anomalyco/tree-sitter-blood](https://github.com/anomalyco/tree-sitter-blood) with tagged strings added |
@@ -100,7 +106,7 @@ cargo test
 cd grammar && tree-sitter test
 ```
 
-The tests put a stand-in in the place of `blood`. To compare it with a real toolchain, which is worth doing for each new release of Blood:
+The tests put a stand-in in the place of `blood`. To compare it with a real toolchain, which is worth doing for each new release of Blood, name one. Without it these tests are skipped:
 
 ```sh
 BLOOD_REAL=~/.blood/bin/blood node --test server/test/real.test.mjs

@@ -1,0 +1,133 @@
+/// What the features hand to the message loop. Offsets are bytes; only the loop knows of lines, URIs and JSON.
+///
+/// Before the loop asks a feature about a file it calls `Workspace.prepare` for it and then `Workspace.settle`.
+namespace server
+
+/// A stretch of a file, which is meant by its place in `Workspace.files`. In a list of library signatures `s` is a line.
+@derive(Copy, Eq, Hash)
+pub struct Place {
+    pub file: u64
+    pub s: u64
+    pub e: u64
+}
+
+pub struct Item {
+    pub label: str
+    /// As the protocol numbers them.
+    pub kind: u8
+    pub sort: str
+    pub filter: Option<str> = .None
+    pub detail: str = ""
+    /// Right of the detail.
+    pub description: str = ""
+    /// Markdown.
+    pub doc: str = ""
+    pub insert: str
+    pub snippet: bool = false
+    /// The full name of what it stands for, by which `documentation` can be asked for later.
+    pub full: str = ""
+}
+
+/// `s` to `e` is the word that an item replaces.
+pub struct Completion {
+    pub items: Vec<Item> = []
+    pub incomplete: bool = false
+    pub s: u64 = 0
+    pub e: u64 = 0
+}
+
+pub struct Signature {
+    pub label: str
+    /// Places in the label.
+    pub params: Vec<Span>
+    /// Markdown.
+    pub doc: str
+    pub active: u64
+}
+
+pub struct Hover {
+    pub s: u64
+    pub e: u64
+    /// Markdown.
+    pub text: str
+    /// Better than what the compiler says.
+    pub sure: bool = false
+    /// A library item, of which the compiler has the documentation. See `documentation`.
+    pub library: Option<DeclId> = .None
+}
+
+pub struct Outline {
+    pub name: str
+    pub detail: str
+    /// As the protocol numbers them.
+    pub kind: u8
+    pub span: Span
+    pub name_span: Span
+    pub children: Vec<Outline> = []
+}
+
+/// A declaration that a query finds. The lowest score is best, then the shortest full name.
+@derive(Copy)
+pub struct Match {
+    pub id: DeclId
+    pub score: u64
+}
+
+/// From the line of `s` to the one of `e`.
+@derive(Copy)
+pub struct Fold {
+    pub s: u64
+    pub e: u64
+    pub comment: bool = false
+}
+
+/// Which hints to give.
+@derive(Copy)
+pub struct HintKinds {
+    /// Types that no `let` spells out.
+    pub types: bool
+    /// Names of literal arguments.
+    pub arguments: bool
+}
+
+pub struct Hint {
+    pub at: u64
+    pub label: str
+    /// The name of an argument rather than a type.
+    pub argument: bool = false
+    /// What accepting the hint writes.
+    pub insert: Option<str> = .None
+    pub tooltip: Option<str> = .None
+}
+
+/// A diagnostic as the editor sends it back.
+pub struct Problem {
+    pub code: str
+    pub message: str
+    pub s: u64
+    pub e: u64
+    pub fixable: bool = false
+}
+
+pub struct Action {
+    pub title: str
+    /// `quickfix` or `refactor.rewrite`.
+    pub kind: str
+    pub edits: Vec<Edit> = []
+    /// Which of the problems it solves.
+    pub problem: Option<u64> = .None
+    pub preferred: bool = false
+    /// Runs `blood lint --fix` instead of editing.
+    pub lint_fix: bool = false
+}
+
+pub struct FileEdits {
+    pub file: u64
+    pub edits: Vec<Edit>
+}
+
+/// A caller or something called, and where.
+pub struct Call {
+    pub id: DeclId
+    pub at: Vec<Span>
+}

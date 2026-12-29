@@ -1,0 +1,147 @@
+namespace server.native_tests
+
+/// What is to be done with the child, in short.
+priv fn orders(mut n: server.Native) -> Vec<str> {
+    let out = [
+        match o {
+            .Start { child } => "start $child"
+            .Tell { text, .. } => {
+                let doc = server.read_json(text)
+                "${server.json_raw_at(doc.root(), ["id"])}${server.json_str(doc.root(), ["method"])}"
+            }
+            .Kill { child } => "kill $child"
+        }
+        for o in n.orders
+    ]
+    n.orders.clear()
+    out
+}
+
+priv fn news(mut n: server.Native) -> Vec<str> {
+    let out = [
+        match x {
+            .Ready => "ready"
+            .Down { reason, retrying } => "$reason $retrying"
+        }
+        for x in n.news
+    ]
+    n.news.clear()
+    out
+}
+
+priv fn answered(id: str) -> server.Message {
+    server.Message { id: "\"proxy-$id\"", result: "{\"capabilities\":{\"hoverProvider\":true,\"a\":{\"b\":0}},\"serverInfo\":{\"version\":\"9\"}}" }
+}
+
+/// One that has said hello.
+priv fn running() -> server.Native {
+    let n = server.Native.new()
+    n.start("{}", 0)
+    let _ = n.take(1, answered("1"), 10)
+    n.orders.clear()
+    n.news.clear()
+    n
+}
+
+test "says hello, and answers whoever asked" {
+    let n = server.Native.new()
+    n.start("{}", 0)
+    assert orders(mut n) == ["start 1", "\"proxy-1\"initialize"] && !n.up
+    assert n.reply(n.ask("x", "", 5)) is .Some(.None)
+    assert !n.take(1, answered("1"), 10)
+    assert n.up && n.version == "9" && news(mut n) == ["ready"] && orders(mut n) == ["initialized"]
+    assert n.can(["hoverProvider"]) && !n.can(["a", "b"]) && !n.can(["c"])
+    let q = n.ask_soon("x", "{}", 10)
+    assert n.reply(q) is .None
+    assert !n.take(1, server.Message { id: "\"proxy-$q\"", result: "7" }, 20)
+    assert n.reply(q) is .Some(.Result { json }) && json == "7"
+    assert n.take(1, server.Message { method: "a/b" }, 20) && !n.take(9, server.Message { method: "a/b" }, 20)
+}
+
+test "a question ends when its time is up, when it is taken back, and with the child" {
+    let n = running()
+    let late = n.ask("x", "", 100)
+    assert n.next_at() == .Some(100)
+    n.tick(100)
+    assert n.reply(late) is .Some(.None)
+    n.orders.clear()
+    n.cancel(n.ask("x", "", 200))
+    assert orders(mut n)[1] == "$/cancelRequest"
+    let lost = n.ask("x", "", 200)
+    n.gone(1, "blood lsp stopped (3)", "", false, 110)
+    assert n.reply(lost) is .Some(.None) && !n.up
+}
+
+test "a child that dies is started again, later each time, and not for ever" {
+    let n = running()
+    n.gone(1, "blood lsp stopped (3)", "a\nb\nc\nd\n", false, 100)
+    assert news(mut n) == ["blood lsp stopped (3): b c d true"]
+    let at: u64 = 600
+    for i in 2..7 {
+        assert n.next_at() == .Some(at)
+        n.tick(at)
+        assert orders(mut n)[0] == "start $i"
+        n.gone(i, "x", "", false, at)
+        at += 250 << i
+    }
+    assert news(mut n) == ["x true", "x true", "x true", "x true", "x false"]
+    assert n.next_at() is .None
+    let missing = server.Native.new()
+    missing.start("{}", 0)
+    missing.gone(1, "spawn /x ENOENT", "", true, 1)
+    assert news(mut missing) == ["spawn /x ENOENT false"] && missing.greeted
+}
+
+test "leaves politely, or by force" {
+    let n = running()
+    n.stop(0)
+    assert orders(mut n) == ["\"proxy-2\"shutdown"] && !n.is_stopped()
+    let _ = n.take(1, answered("2"), 5)
+    n.tick(5)
+    assert orders(mut n) == ["exit"]
+    n.gone(1, "blood lsp stopped (0)", "", false, 6)
+    assert n.is_stopped() && news(mut n) == [] && orders(mut n) == []
+    let deaf = running()
+    deaf.stop(0)
+    deaf.tick(999)
+    assert orders(mut deaf).len() == 1
+    deaf.tick(1000)
+    deaf.tick(1300)
+    assert orders(mut deaf) == ["exit", "kill 1"] && !deaf.is_stopped()
+    deaf.gone(1, "blood lsp stopped (SIGTERM)", "", false, 1301)
+    assert deaf.is_stopped() && news(mut deaf) == []
+    let young = server.Native.new()
+    young.start("{}", 0)
+    young.orders.clear()
+    young.stop(0)
+    assert orders(mut young) == ["kill 1"]
+}
+
+priv fn note(n: Option<server.ProgressNote>) -> str {
+    match n {
+        .None => ""
+        .Some(.Create { token }) => "create $token"
+        .Some(.Say { params }) => params.clone()
+    }
+}
+
+test "says how far it is when it takes long, and only then" {
+    let p = server.Progress.new("Indexing")
+    assert note(p.report(0, 1, 2)) == "" && note(p.report(999, 1, 2)) == "" && note(p.end()) == ""
+    assert note(p.report(2000, 0, 6561)) == ""
+    assert note(p.report(3000, 1000, 6561)) == "create blood-1"
+    assert note(p.created("blood-1")) == "{\"token\":\"blood-1\",\"value\":{\"kind\":\"begin\",\"title\":\"Indexing\",\"message\":\"1,000 / 6,561\",\"percentage\":15}}"
+    assert note(p.report(3100, 1001, 6561)) == ""
+    assert note(p.report(3200, 3120, 6561)) == "{\"token\":\"blood-1\",\"value\":{\"kind\":\"report\",\"message\":\"3,120 / 6,561\",\"percentage\":47}}"
+    assert note(p.end()) == "{\"token\":\"blood-1\",\"value\":{\"kind\":\"end\"}}"
+    // Done before the editor was ready to hear of it.
+    assert note(p.report(0, 1, 2)) == "" && note(p.report(1000, 1, 2)) == "create blood-2"
+    assert note(p.end()) == "" && note(p.created("blood-2")) == ""
+}
+
+test "paths and URIs stand for each other" {
+    for (path, uri) in [("/a b/ü#?.blood", "file:///a%20b/%C3%BC%23%3F.blood"), ("/100%/{x}!$$&'()*+,;=:@[~]", "file:///100%25/%7Bx%7D!$$&'()*+,;=:@%5B%7E%5D")] {
+        assert server.uri_of(path) == uri && server.path_of(uri) == path
+    }
+    for odd in ["untitled:1", "file://host/x", "file:///a%2Fb"] { assert server.path_of(odd) == odd }
+}

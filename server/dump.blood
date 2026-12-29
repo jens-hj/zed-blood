@@ -64,6 +64,18 @@ priv fn show_decls(mut out: std.bytes.Bytes, parsed: server.Parsed) {
     }
 }
 
+/// The formatted text, and the edits that make it.
+priv fn show_format(mut out: std.bytes.Bytes, text: str, tab: u64, tabs: bool) {
+    if server.format(text, tab, tabs) is .Some(next) {
+        out.push_str("${std.json.encode(next)}\n")
+        let edits = server.line_edits(text, next)
+        for edit in edits { out.push_str("${edit.s} ${edit.e} ${std.json.encode(edit.text)}\n") }
+        if server.apply_edits(text, edits) != next { out.push_str("the edits make something else\n") }
+    } else {
+        out.push_str("none\n")
+    }
+}
+
 priv fn sorted(move list: Vec<str>) -> Vec<str> {
     list.sort()
     list
@@ -636,6 +648,21 @@ priv fn load(list: [str], skill: str) -> server.Workspace needs { std.sys.Fs } {
     ws
 }
 
+/// The programs in some folders, and the files of each.
+priv fn programs(folders: [str], skill: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    for folder in folders {
+        let cs = server.Checkouts.new(skill, skill)
+        cs.add_folder(folder)
+        while cs.next_work(0) is .Some(work) { let _ = cs.take(server.do_work(move work)) }
+        for c in cs.all {
+            let paths = [f.path.clone() for f in c.ws.files if !f.library && !f.path.is_empty()]
+            paths.append_cloned([p.clone() for p in c.ws.skipped.items_view()])
+            paths.sort()
+            std.sys.Stdio.write_out("=${c.key} ${c.toolchain} ${c.total} ${c.unread}\n${std.text.join(paths, "\n")}\n")?
+        }
+    }
+}
+
 pub fn main() fails { std.sys.IoError } {
     provide { std.sys.Host } {
         let args = std.os.args()
@@ -650,6 +677,7 @@ pub fn main() fails { std.sys.IoError } {
         if args[0] == "survive" { return survive(list.lines(), args[2], std.num.parse_u64(args[3]) ?? 1, std.num.parse_u64(args[4]) ?? 1) }
         if args[0] == "scopes" { return scopes(list.lines(), args[2])? }
         if args[0] == "index" { return index(list.lines(), args[2])? }
+        if args[0] == "programs" { return programs(list.lines(), args[2])? }
         let out = std.bytes.Bytes.new()
         for path in list.lines() {
             let text = std.sys.Fs.read_text(path) ?? ""
@@ -674,6 +702,10 @@ pub fn main() fails { std.sys.IoError } {
                         at += 97
                     }
                     out.push_str("${std.json.encode(server.indent_unit(text))}\n")
+                }
+                "format" => {
+                    show_format(mut out, text, 4, false)
+                    show_format(mut out, text, 3, true)
                 }
                 "parse" => out.push_str("${server.parse(text).decls.len()}\n")
                 _ => {}

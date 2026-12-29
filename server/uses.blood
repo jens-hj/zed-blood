@@ -1,0 +1,267 @@
+/// Requests that look for every use of something: references, callers and renames. They go on a few milliseconds at a
+/// time, so that others are answered in between.
+namespace server
+
+/// In milliseconds: how long to look, how long the toolchain may take to say where something is defined, and for how
+/// long closed files count as compared with the disk.
+const SEARCH_WAIT: u64 = 20_000
+const DEFINITION_WAIT: u64 = 3000
+const LOOKED: u64 = 1000
+/// With more unsure names than this the toolchain is not asked.
+const MOST_UNSURE: u64 = 400
+
+// Searching
+
+/// The finished search for what a request is about. The inner option is empty when there is nothing to look for.
+priv fn Core.find_uses(mut core: Core, mut r: Request) -> Option<Option<Search>> needs { std.sys.Fs } {
+    if r.until == 0 { r.until = core.now + SEARCH_WAIT }
+    let .Some(i) = core.checkouts.known(r.path) else { return .Some(.None) }
+    match std.mem.replace(mut r.stage, .Fresh) {
+        .Fresh => {
+            let key = core.checkouts.all[i].key.clone()
+            let last = core.looked.get_cloned_str(key) ?? 0
+            if last > 0 && core.now < last + LOOKED { return core.start_search(mut r) }
+            core.tickets += 1
+            core.checkouts.recheck(i, core.tickets)
+            r.stage = .Checking { ticket: core.tickets }
+            .None
+        }
+        .Checking { ticket } => {
+            if !core.checked.remove(ticket) {
+                r.stage = .Checking { ticket }
+                return .None
+            }
+            core.looked.insert(core.checkouts.all[i].key.clone(), std.num.max(core.now, 1))
+            core.start_search(mut r)
+        }
+        .Searching { search } => {
+            let s = search
+            s.gave_up = core.now >= r.until
+            core.checkouts.all[i].ws.settle()
+            if s.step(core.checkouts.all[i].ws) && !s.gave_up {
+                r.stage = .Searching { search: s }
+                core.restless = true
+                return .None
+            }
+            core.ask_about(mut r, i, move s)
+        }
+        .Settling { search, asked, said } => core.settle_uses(mut r, i, move search, asked, said)
+        other => {
+            r.stage = move other
+            .Some(.None)
+        }
+    }
+}
+
+priv fn Core.start_search(mut core: Core, mut r: Request) -> Option<Option<Search>> needs { std.sys.Fs } {
+    let search: Option<Search> = if r.method != "callHierarchy/incomingCalls" {
+        if core.here(r) is .Some(h) { Search.at(core.checkouts.all[h.program].ws, h.file, h.at) } else { .None }
+    } else if core.called(r) is .Some((i, id)) && core.checkouts.all[i].ws.file_at(r.path) is .Some(file) {
+        .Some(Search.of(core.checkouts.all[i].ws, file, id))
+    } else {
+        .None
+    }
+    let .Some(s) = search else { return .Some(.None) }
+    r.stage = .Searching { search: s }
+    core.restless = true
+    .None
+}
+
+/// Asks the toolchain where the names are defined that we could not place.
+priv fn Core.ask_about(mut core: Core, mut r: Request, i: u64, move search: Search) -> Option<Option<Search>> {
+    if search.unsure.is_empty() || search.unsure.len() > MOST_UNSURE || !core.native.can(["definitionProvider"]) || !core.native.up { return .Some(.Some(search)) }
+    let tables: Map<u64, Lines> = []
+    let asked: Vec<u64> = []
+    for p in search.unsure {
+        let path = core.checkouts.all[i].ws.files[p.file].path.clone()
+        if core.doc_at(path) is .Some(d) { core.flush(d) }
+        let text: view str = core.checkouts.all[i].ws.files[p.file].text
+        if !tables.contains(p.file) { tables.insert(p.file, Lines.new(text)) }
+        let at = if tables.get_view(p.file) is .Some(t) { t.position(text, p.s) } else { continue }
+        let params = "{\"textDocument\":{\"uri\":${json_text(core.uri_for(path))}},\"position\":${position_json(at)}}"
+        asked.push(core.native.ask("textDocument/definition", params, core.now + DEFINITION_WAIT))
+    }
+    let said: Vec<Option<str>> = [.None for _ in asked]
+    core.settle_uses(mut r, i, move search, asked, said)
+}
+
+priv fn Core.settle_uses(mut core: Core, mut r: Request, i: u64, move search: Search, asked: Vec<u64>, known: Vec<Option<str>>) -> Option<Option<Search>> {
+    let said = known.clone()
+    for k in 0..asked.len() {
+        if said[k] is .None && core.native.reply(asked[k]) is .Some(reply) { said[k] = .Some(if reply is .Result { json } { json.clone() } else { "" }) }
+    }
+    if said.any({ s => s is .None }) {
+        r.stage = .Settling { search: move search, asked: asked.clone(), said }
+        return .None
+    }
+    let ws = core.checkouts.all[i].ws
+    let defined: Vec<Vec<Place>> = []
+    for k in 0..said.len() {
+        let text = said[k].clone() ?? ""
+        defined.push(read_places(ws, text, search.unsure[k].file))
+    }
+    let s = search
+    s.settle(ws, defined)
+    .Some(.Some(s))
+}
+
+/// Locations in an answer of the toolchain. One in a file that is not of this program stands at the end of `other`, where
+/// nothing is declared.
+priv fn read_places(ws: Workspace, answer: str, other: u64) -> Vec<Place> {
+    let doc = read_json(answer)
+    let root = doc.root()
+    if root.is_null() { return [] }
+    if !root.is_array() { return [read_place(ws, root, other)] }
+    let out: Vec<Place> = []
+    let elems = root.elems()
+    while elems.next(root) is .Some(x) { out.push(read_place(ws, x, other)) }
+    out
+}
+
+/// A `Location` or a `LocationLink`.
+priv fn read_place(ws: Workspace, node: std.json.DocNode, other: u64) -> Place {
+    let uri = json_str(node, ["uri"])
+    let path = path_of(if uri.is_empty() { json_str(node, ["targetUri"]) } else { uri })
+    let end = ws.files[other].text.len()
+    let .Some(file) = ws.file_at(path) else { return Place { file: other, s: end, e: end } }
+    let zero = Position { line: 0, character: 0 }
+    let range = json_at(node, ["range"], Range { start: zero, end: zero }, read_range)
+    let exact = json_at(node, ["targetSelectionRange"], range, read_range)
+    let text: view str = ws.files[file].text
+    let table = Lines.new(text)
+    Place { file, s: table.offset(text, exact.start), e: table.offset(text, exact.end) }
+}
+
+/// Says so when there was no time for all of them.
+priv fn Core.report_search(mut core: Core, search: Search) {
+    if search.gave_up { core.log(2, "stopped looking for uses of ${search.name} after ${SEARCH_WAIT / 1000} s; there may be more") }
+}
+
+pub fn Core.own_references(mut core: Core, mut r: Request) -> Option<Own> needs { std.sys.Fs } {
+    if r.until == 0 { r.until = core.now + SEARCH_WAIT }
+    if r.stage is .Fresh && core.whole(mut r)? is .None { return .Some(nothing()) }
+    let .Some(search) = core.find_uses(mut r)? else { return .Some(nothing()) }
+    core.report_search(search)
+    let .Some(i) = core.checkouts.known(r.path) else { return .Some(nothing()) }
+    let doc = read_json(r.params)
+    let declaration = json_at(doc.root(), ["context", "includeDeclaration"], true) { n => n.as_bool() ?? true }
+    let ws = core.checkouts.all[i].ws
+    .Some(own_list(core.places_json(ws, search.places(ws, declaration))))
+}
+
+// Call hierarchy
+
+/// The declaration that an item of the call hierarchy stands for, which may have moved since, and its program.
+priv fn Core.called(mut core: Core, r: Request) -> Option<(u64, DeclId)> needs { std.sys.Fs } {
+    let i = core.checkouts.known(r.path)?
+    let file = core.checkouts.all[i].ws.file_at(r.path)?
+    let doc = read_json(r.params)
+    let root = doc.root()
+    let name = json_str(root, ["item", "data", "q"])
+    let at = json_at(root, ["item", "data", "s"], NEVER) { n => n.as_u64() ?? NEVER }
+    core.checkouts.all[i].ws.prepare(file)
+    core.checkouts.all[i].ws.settle()
+    let ws = core.checkouts.all[i].ws
+    let first: Option<DeclId> = .None
+    if ws.file_at(json_str(root, ["item", "data", "path"])) is .Some(own) {
+        for index in 0..ws.files[own].decls.len() {
+            let d = ws.files[own].decls[index]
+            if d.full != name { continue }
+            if d.name_span.s == at { return .Some((i, DeclId { file: own, index })) }
+            if first is .None { first = .Some(DeclId { file: own, index }) }
+        }
+    }
+    if first is .None { first = ws.named(name) }
+    .Some((i, first?))
+}
+
+pub fn Core.own_call(mut core: Core, mut r: Request) -> Option<Own> needs { std.sys.Fs } {
+    let .Some(here) = core.nearby(mut r)? else { return .Some(nothing()) }
+    let ws = core.checkouts.all[here.program].ws
+    let .Some(id) = call_at(ws, here.file, here.at) else { return .Some(nothing()) }
+    let tables = Tables.new()
+    .Some(own_list([core.call_json(ws, mut tables, id, r.path)]))
+}
+
+pub fn Core.own_callers(mut core: Core, mut r: Request) -> Option<Own> needs { std.sys.Fs } {
+    if r.until == 0 { r.until = core.now + SEARCH_WAIT }
+    if r.stage is .Fresh && core.whole(mut r)? is .None { return .Some(nothing()) }
+    let .Some(search) = core.find_uses(mut r)? else { return .Some(nothing()) }
+    core.report_search(search)
+    let .Some((i, id)) = core.called(r) else { return .Some(nothing()) }
+    let ws = core.checkouts.all[i].ws
+    .Some(own_list(core.calls_json(ws, incoming_calls(ws, id, search), "from", .None, r.path)))
+}
+
+pub fn Core.own_called(mut core: Core, mut r: Request) -> Option<Own> needs { std.sys.Fs } {
+    if core.whole(mut r)? is .None { return .Some(nothing()) }
+    let .Some((i, id)) = core.called(r) else { return .Some(nothing()) }
+    let ws = core.checkouts.all[i].ws
+    .Some(own_list(core.calls_json(ws, outgoing_calls(ws, id), "to", .Some(id.file), r.path)))
+}
+
+// Renaming
+
+const NOT_HERE: str = "Nothing to rename here"
+
+pub fn Core.prepare_rename(mut core: Core, mut r: Request) -> Option<Outcome> needs { std.sys.Fs } {
+    if core.first(mut r, "renameProvider")? is .Some(json) { return answered(json) }
+    let .Some(here) = core.nearby(mut r)? else { return refused(NOT_HERE) }
+    let ws = core.checkouts.all[here.program].ws
+    match renamable(ws, here.file, here.at) {
+        .Err(why) => refused(why)
+        .Ok(what) => {
+            let tables = Tables.new()
+            answered("{\"range\":${tables.range(ws, here.file, Span { s: what.s, e: what.e })},\"placeholder\":${json_text(what.name)}}")
+        }
+    }
+}
+
+pub fn Core.rename(mut core: Core, mut r: Request) -> Option<Outcome> needs { std.sys.Fs } {
+    if core.first(mut r, "renameProvider")? is .Some(json) { return answered(json) }
+    let doc = read_json(r.params)
+    let to = json_str(doc.root(), ["newName"])
+    if r.stage is .Fresh {
+        let .Some(here) = core.nearby(mut r)? else { return refused(NOT_HERE) }
+        match renamable(core.checkouts.all[here.program].ws, here.file, here.at) {
+            .Err(why) => return refused(why)
+            .Ok(what) => {
+                if what.everywhere {
+                    if core.whole(mut r)? is .None { return refused(NOT_HERE) }
+                    if core.unseen(here.program, what.name, to) is .Some(why) { return refused(why) }
+                }
+            }
+        }
+    }
+    let .Some(i) = core.checkouts.known(r.path) else { return refused(NOT_HERE) }
+    if !(r.stage is .Renaming { .. }) {
+        let .Some(search) = core.find_uses(mut r)? else { return refused(NOT_HERE) }
+        core.checkouts.all[i].ws.settle()
+        r.stage = .Renaming { work: Renaming.new(core.checkouts.all[i].ws, move search, to) }
+    }
+    let .Renaming { work } = std.mem.replace(mut r.stage, .Fresh) else { return refused(NOT_HERE) }
+    let w = work
+    w.gave_up = core.now >= r.until
+    core.checkouts.all[i].ws.settle()
+    if w.step(mut core.checkouts.all[i].ws) && !w.gave_up {
+        r.stage = .Renaming { work: w }
+        core.restless = true
+        return .None
+    }
+    match w.outcome {
+        .Ok(edits) => answered(core.changes_json(core.checkouts.all[i].ws, edits))
+        .Err(why) => refused(why)
+    }
+}
+
+/// Why a use of `name`, or something else called `to`, could be in a file we have not read.
+priv fn Core.unseen(core: Core, i: u64, name: str, to: str) -> Option<str> needs { std.sys.Fs } {
+    let c = core.checkouts.all[i]
+    if c.busy { return .Some("Still indexing (${counted(c)} files). Try again in a moment.") }
+    if c.unread > 0 { return .Some("Only ${counted(c)} files are indexed, so a use could be missed") }
+    for path in c.ws.skipped.items_view() {
+        let text = disk_text(path) ?? ""
+        if text.contains(name) || text.contains(to) { return .Some("${std.path.file_name_view(path) ?? ""} is too large to index, and `$name` may be used there") }
+    }
+    .None
+}

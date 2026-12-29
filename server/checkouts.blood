@@ -1,0 +1,472 @@
+/// All programs we know, made when somebody asks for one. Names, references and renames stay inside a program.
+namespace server
+
+const MAX_FILES: u64 = 20_000
+/// How many files a thread reads before others may be more urgent.
+const BATCH: u64 = 16
+/// How much of the memory to fill, in percent: with files of any kind, and with those near an open one.
+const FAR: u64 = 80
+const NEAR: u64 = 90
+
+/// One program: a workspace with its members, a package, or a file without either.
+pub struct Checkout {
+    /// Its root, or the file where that is all there is.
+    pub key: str
+    pub root: Root
+    pub ws: Workspace
+    /// Its packages by directory, and where each keeps its code.
+    pub packages: Map<str, Manifest> = []
+    priv code: Map<str, str> = []
+    pub toolchain: str = ""
+    /// What the editor has open.
+    pub opened: Set<str> = []
+    /// Whether files are still to be read, and which: the last one first. `far` of them are in other packages than
+    /// what is open.
+    pub busy: bool = true
+    priv todo: Vec<str> = []
+    priv far: u64 = 0
+    /// Files that a thread is reading, and those of them near an open one.
+    priv flying: u64 = 0
+    priv near: u64 = 0
+    pub total: u64 = 0
+    /// Files we gave up on, for there are too many.
+    pub unread: u64 = 0
+    /// How often it was put together, and how far the last time got.
+    priv turn: u64 = 0
+    priv asked: bool = false
+    priv surveyed: bool = false
+    /// Whether it is among those that the user waits for.
+    priv listed: bool = false
+    /// Whether it is part of the progress that the editor shows.
+    priv counted: bool = false
+    /// The signatures it has, and whether better ones are on their way.
+    priv library: Option<(str, Vec<str>)> = .None
+    priv fetching: bool = false
+    /// Whether somebody asks about it, so that it needs the library.
+    pub wanted: bool = false
+}
+
+/// What the loop wants to know about.
+pub enum News {
+    /// The manifests of a program were read.
+    Surveyed { root: str, toolchain: str }
+    /// All of it was.
+    Finished { key: str }
+    /// There are no signatures for this toolchain.
+    NoLibrary
+}
+
+pub struct Checkouts {
+    pub all: Vec<Checkout>
+    /// The folders of the window.
+    pub folders: Vec<str>
+    pub news: Vec<News>
+    priv roots: Roots
+    /// Where the toolchains keep their signatures, by version.
+    priv skills: Map<str, Option<str>>
+    /// The toolchain's program, and where toolchains are.
+    priv blood: str
+    priv home: str
+    /// Work that is not about reading a program.
+    priv errands: Vec<Work>
+    /// Folders in which programs are still looked for.
+    pub looking: u64
+}
+
+pub fn Checkouts.new(blood: str, home: str) -> Checkouts {
+    Checkouts { all: [], folders: [], news: [], roots: Roots.new(), skills: [], blood: "$blood", home: "$home", errands: [], looking: 0 }
+}
+
+// One program
+
+/// How many files are still to be read.
+pub fn Checkout.left(c: Checkout) -> u64 {
+    if !c.busy { c.unread } else if c.surveyed { c.todo.len() + c.flying + c.unread } else { c.total }
+}
+
+/// Whether the packages of the open files have been read, and the library.
+pub fn Checkout.is_nearby(c: Checkout) -> bool {
+    (!c.busy || (c.surveyed && c.near == 0 && c.todo.len() <= c.far)) && !c.fetching && !(c.wanted && c.library is .None)
+}
+
+/// The directory of the package a file belongs to, or "".
+priv fn Checkout.package_of(c: Checkout, path: str) -> str {
+    let dir = dir_of(path)
+    loop {
+        if c.packages.contains(dir) { return dir }
+        let up = dir_of(dir)
+        if up == dir || up.is_empty() { return "" }
+        dir = up
+    }
+}
+
+/// Whether the compiler reads a file of this program that was not there before.
+pub fn Checkout.holds(c: Checkout, path: str) -> bool {
+    if c.root.kind is .Loose { return c.ws.file_at(path) is .Some(_) }
+    if is_manifest(path) { return true }
+    let .Some(code) = c.code.get_cloned_str(c.package_of(path)) else { return false }
+    is_under(path, code) && !path[code.len()..].contains("/.")
+}
+
+/// Puts what is near the open files where it is read first.
+priv fn Checkout.sort(mut c: Checkout) {
+    let dirs: Set<str> = Set.new()
+    let packages: Set<str> = Set.new()
+    for p in c.opened.items_view() {
+        let _ = dirs.insert(dir_of(p))
+        let _ = packages.insert(c.package_of(p))
+    }
+    let ranks: Vec<Vec<str>> = [[], [], []]
+    for p in move std.mem.take(mut c.todo) {
+        let rank: u64 = if dirs.contains(dir_of(p)) { 2 } else if packages.contains(c.package_of(p)) { 1 } else { 0 }
+        ranks[rank].push(move p)
+    }
+    c.far = ranks[0].len()
+    for rank in move ranks { c.todo.append_move(move rank) }
+}
+
+/// Says what was read whole, or as far as it goes.
+priv fn Checkout.finish(mut c: Checkout, mut news: Vec<News>) {
+    if !c.busy || !c.surveyed || c.flying > 0 || c.todo.len() > 0 { return }
+    c.busy = false
+    news.push(.Finished { key: c.key.clone() })
+}
+
+/// A manifest changed: reads what that brings, and forgets what it takes away.
+priv fn Checkout.again(mut c: Checkout) {
+    c.turn += 1
+    c.todo.clear()
+    c.far = 0
+    c.flying = 0
+    c.near = 0
+    c.unread = 0
+    c.asked = false
+    c.surveyed = false
+    c.busy = true
+}
+
+/// What its source does not bring itself, `std` first unless this program is the one that makes it.
+priv fn Checkout.dependencies(c: Checkout) -> Vec<str> {
+    let want: Vec<str> = ["std"]
+    for p in c.packages.values_view() { want.append_cloned(p.deps) }
+    let out: Vec<str> = []
+    for name in want {
+        if !out.contains(name) && !c.packages.values_view().any({ p => p.name == name }) { out.push(name.clone()) }
+    }
+    out
+}
+
+/// Takes what a thread has read, unless the editor or the disk has something newer.
+priv fn Checkout.take(mut c: Checkout, move found: Vec<Fetched>) {
+    for f in move found {
+        match move f {
+            .Text { file } => {
+                if c.ws.file_at(file.path) is .Some(slot) {
+                    let old = c.ws.files[slot]
+                    if old.open { continue }
+                    if old.stamp is .Some(a) && file.stamp is .Some(b) && a.modified > b.modified { continue }
+                }
+                let _ = c.ws.skipped.remove(file.path)
+                c.ws.put(move file)
+            }
+            .Large { path } => {
+                if !c.is_open(path) { let _ = c.ws.skipped.insert(path) }
+            }
+            .Gone { path } => {
+                if !c.is_open(path) { c.ws.remove(path) }
+            }
+        }
+    }
+}
+
+priv fn Checkout.is_open(c: Checkout, path: str) -> bool { c.ws.file_at(path) is .Some(slot) && c.ws.files[slot].open }
+
+// All of them
+
+/// What stands for the program of a file.
+priv fn Checkouts.key_of(mut cs: Checkouts, path: str) -> str needs { std.sys.Fs } {
+    let root = cs.roots.of(path)
+    if root.kind is .Loose { "$path" } else { root.dir }
+}
+
+pub fn Checkouts.find(cs: Checkouts, key: str) -> Option<u64> { cs.all.find_index { c => c.key == key } }
+
+/// The program of a file, unless nobody has asked for it yet.
+pub fn Checkouts.known(mut cs: Checkouts, path: str) -> Option<u64> needs { std.sys.Fs } { cs.find(cs.key_of(path)) }
+
+/// The program of a file, made on first use.
+pub fn Checkouts.of(mut cs: Checkouts, path: str) -> u64 needs { std.sys.Fs } {
+    let key = cs.key_of(path)
+    if cs.find(key) is .Some(i) { return i }
+    cs.all.push(Checkout { key, root: cs.roots.of(path), ws: Workspace.new() })
+    cs.all.len() - 1
+}
+
+/// The programs the window shows.
+pub fn Checkouts.shown(cs: Checkouts) -> Vec<u64> { [i for i in 0..cs.all.len() if cs.folders.is_empty() || cs.is_near(i)] }
+
+priv fn Checkouts.is_near(cs: Checkouts, i: u64) -> bool {
+    let dir = cs.all[i].root.dir
+    cs.folders.any { f => is_under(f, dir) || is_under(dir, f) }
+}
+
+/// The editor shows a file.
+pub fn Checkouts.open(mut cs: Checkouts, path: str, move text: str) needs { std.sys.Fs } {
+    let i = cs.of(path)
+    cs.all[i].ws.set(path, move text, true, .None)
+    let _ = cs.all[i].opened.insert("$path")
+    cs.all[i].wanted = true
+    cs.all[i].listed = true
+    cs.all[i].sort()
+}
+
+/// The editor has closed a file: what counts now is what was saved, if the program has it at all.
+pub fn Checkouts.close(mut cs: Checkouts, path: str) needs { std.sys.Fs } {
+    let .Some(i) = cs.known(path) else { return }
+    let .Some(slot) = cs.all[i].ws.file_at(path) else { return }
+    let _ = cs.all[i].opened.remove(path)
+    if cs.all[i].root.kind is .Loose { return cs.forget(i) }
+    if !cs.all[i].holds(path) { return cs.all[i].ws.remove(path) }
+    cs.all[i].ws.files[slot].open = false
+    cs.all[i].take([read_file(path)])
+}
+
+/// Files on disk came, changed or went. Those the editor shows are left out.
+pub fn Checkouts.touch(mut cs: Checkouts, paths: [str]) needs { std.sys.Fs } {
+    let lists: Map<str, Vec<str>> = []
+    for path in paths {
+        let .Some(i) = cs.known(path) else { continue }
+        if cs.all[i].holds(path) || cs.all[i].ws.file_at(path) is .Some(_) { lists.push_entry(cs.all[i].key.clone(), path.clone()) }
+    }
+    for (key, all) in lists.entries() {
+        let at: u64 = 0
+        while at < all.len() {
+            let end = std.num.min(at + BATCH, all.len())
+            cs.errands.push(.Read { key: key.clone(), turn: 0, reason: .Changed, paths: all[at..end].to_vec() })
+            at = end
+        }
+    }
+}
+
+/// Reads the program a folder belongs to, then those below it.
+pub fn Checkouts.add_folder(mut cs: Checkouts, folder: str) needs { std.sys.Fs } {
+    if !cs.folders.contains(folder) { cs.folders.push("$folder") }
+    cs.add_program(folder)
+    cs.looking += 1
+    cs.errands.push(.Look { folder: "$folder" })
+}
+
+priv fn Checkouts.add_program(mut cs: Checkouts, dir: str) needs { std.sys.Fs } {
+    let inside = std.path.join(dir, "package.blood")
+    if cs.roots.of(inside).kind is .Loose { return }
+    let i = cs.of(inside)
+    cs.all[i].listed = true
+}
+
+pub fn Checkouts.remove_folder(mut cs: Checkouts, folder: str) {
+    cs.folders.retain { f => f != folder }
+    let i = cs.all.len()
+    while i > 0 {
+        i -= 1
+        if cs.all[i].opened.is_empty() && !cs.is_near(i) { cs.forget(i) }
+    }
+}
+
+priv fn Checkouts.forget(mut cs: Checkouts, i: u64) {
+    let _ = cs.all.remove(i) catch { NotFound => return }
+}
+
+/// Manifests came, changed or went: the programs around them are put together anew, and open files follow.
+pub fn Checkouts.change(mut cs: Checkouts, manifests: [str]) needs { std.sys.Fs } {
+    let dirs = [dir_of(m) for m in manifests]
+    cs.roots.forget(manifests)
+    let moved: Vec<(str, str)> = []
+    let i = cs.all.len()
+    while i > 0 {
+        i -= 1
+        let dir = cs.all[i].root.dir.clone()
+        if !dirs.any({ d => is_under(dir, d) || is_under(d, dir) }) { continue }
+        let key = cs.all[i].key.clone()
+        for p in cs.all[i].opened.items() {
+            if cs.key_of(p) == key { continue }
+            if cs.all[i].ws.file_at(p) is .Some(slot) { moved.push((p.clone(), cs.all[i].ws.files[slot].text.clone())) }
+            let _ = cs.all[i].opened.remove(p)
+            cs.all[i].ws.remove(p)
+        }
+        let inside = if cs.all[i].root.kind is .Loose { key.clone() } else { std.path.join(dir, "package.blood") }
+        if cs.key_of(inside) != key {
+            cs.forget(i)
+        } else {
+            cs.all[i].root = cs.roots.of(inside)
+            cs.all[i].again()
+            cs.all[i].listed = true
+        }
+    }
+    for (path, text) in move moved { cs.open(path, move text) }
+    for f in cs.folders.clone() {
+        if dirs.any({ d => is_under(d, f) }) { cs.add_folder(f) }
+    }
+}
+
+/// Somebody asks about a program: gets it the library.
+pub fn Checkouts.want(mut cs: Checkouts, i: u64) {
+    cs.all[i].wanted = true
+    cs.all[i].listed = true
+}
+
+/// Looks for closed files that changed though nobody said so. `Done.Recheck` has the ticket.
+pub fn Checkouts.recheck(mut cs: Checkouts, i: u64, ticket: u64) {
+    let known = [(f.path.clone(), f.stamp) for f in cs.all[i].ws.files if !f.path.is_empty() && !f.library && !f.open]
+    cs.errands.push(.Recheck { key: cs.all[i].key.clone(), ticket, known })
+}
+
+/// Looks at one file right away.
+pub fn Checkouts.refresh(mut cs: Checkouts, i: u64, slot: u64) -> bool needs { std.sys.Fs } {
+    let f = cs.all[i].ws.files[slot]
+    if f.library || f.open || f.path.is_empty() || stamp_of(f.path) == f.stamp { return false }
+    let path = f.path.clone()
+    cs.all[i].take([read_file(path)])
+    true
+}
+
+// Reading
+
+/// The next piece of work, if there is any. `memory` is how much is in use, in percent of what we allow ourselves.
+pub fn Checkouts.next_work(mut cs: Checkouts, memory: u64) -> Option<Work> needs { std.sys.Fs } {
+    if (try cs.errands.remove(0)).ok() is .Some(work) { return .Some(work) }
+    // Programs with an open file go first.
+    for shown in [true, false] {
+        for i in 0..cs.all.len() {
+            if cs.all[i].listed && cs.all[i].opened.is_empty() != shown && cs.work_on(i, memory) is .Some(work) { return .Some(work) }
+        }
+    }
+    .None
+}
+
+priv fn Checkouts.work_on(mut cs: Checkouts, i: u64, memory: u64) -> Option<Work> needs { std.sys.Fs } {
+    let c = cs.all[i]
+    let key = c.key.clone()
+    let turn = c.turn
+    if !c.asked {
+        cs.all[i].asked = true
+        return .Some(.Survey { key, turn, root: cs.all[i].root.clone() })
+    }
+    if !c.surveyed { return .None }
+    if c.wanted && !c.fetching {
+        let packages = c.dependencies()
+        let toolchain = c.toolchain.clone()
+        let skill = cs.skill_for(toolchain) ?? ""
+        if cs.all[i].library != .Some((skill.clone(), packages.clone())) {
+            cs.all[i].fetching = true
+            return .Some(.Library { key, skill, packages })
+        }
+    }
+    if cs.all[i].todo.is_empty() { return .None }
+    let urgent = cs.all[i].todo.len() > cs.all[i].far
+    if memory > (if urgent { NEAR } else { FAR }) {
+        cs.all[i].unread += cs.all[i].todo.len()
+        cs.all[i].todo.clear()
+        cs.all[i].far = 0
+        cs.all[i].finish(mut cs.news)
+        return .None
+    }
+    let paths: Vec<str> = []
+    while paths.len() < BATCH && cs.all[i].todo.len() > 0 {
+        let near = cs.all[i].todo.len() > cs.all[i].far
+        // What is not near can wait until all that is has been handed out.
+        if !near && urgent { break }
+        let path = cs.all[i].todo.pop() ?? ""
+        cs.all[i].far = std.num.min(cs.all[i].far, cs.all[i].todo.len())
+        if cs.all[i].ws.file_at(path) is .None { paths.push(path) }
+    }
+    if paths.is_empty() {
+        cs.all[i].finish(mut cs.news)
+        return .None
+    }
+    cs.all[i].flying += paths.len()
+    if urgent { cs.all[i].near += paths.len() }
+    .Some(.Read { key, turn, reason: if urgent { .Near } else { .Far }, paths })
+}
+
+priv fn Checkouts.skill_for(mut cs: Checkouts, toolchain: str) -> Option<str> needs { std.sys.Fs } {
+    if cs.skills.get_cloned_str(toolchain) is .Some(known) { return known }
+    let found = skill_dir(cs.blood, cs.home, toolchain)
+    if found is .None { cs.news.push(.NoLibrary) }
+    cs.skills.insert("$toolchain", found.clone())
+    found
+}
+
+/// Takes the result of a piece of work. Gives the ticket of a recheck.
+pub fn Checkouts.take(mut cs: Checkouts, move done: Done) -> Option<u64> needs { std.sys.Fs } {
+    match move done {
+        .Survey { key, turn, survey } => {
+            let i = cs.find(key)?
+            if cs.all[i].turn == turn { cs.take_survey(i, move survey) }
+        }
+        .Read { key, turn, reason, found } => {
+            let i = cs.find(key)?
+            if !(reason is .Changed) {
+                // Of a program that was put together anew since then: its files are read again.
+                if turn != cs.all[i].turn { return .None }
+                cs.all[i].flying -= found.len()
+                if reason is .Near { cs.all[i].near -= found.len() }
+            }
+            cs.all[i].take(move found)
+            cs.all[i].finish(mut cs.news)
+        }
+        .Recheck { key, ticket, found } => {
+            if cs.find(key) is .Some(i) { cs.all[i].take(move found) }
+            return .Some(ticket)
+        }
+        .Library { key, skill, packages, files } => {
+            let i = cs.find(key)?
+            for path in [f.path.clone() for f in cs.all[i].ws.files if f.library] { cs.all[i].ws.remove(path) }
+            for f in move files { cs.all[i].ws.put(move f) }
+            cs.all[i].fetching = false
+            cs.all[i].library = .Some((skill, packages))
+        }
+        .Look { folder, dirs } => {
+            cs.looking -= 1
+            if cs.folders.contains(folder) { for dir in dirs { cs.add_program(dir) } }
+        }
+    }
+    .None
+}
+
+priv fn Checkouts.take_survey(mut cs: Checkouts, i: u64, move found: Survey) {
+    let Survey { packages, code, toolchain, paths } = move found
+    if !(cs.all[i].root.kind is .Loose) {
+        for path in [f.path.clone() for f in cs.all[i].ws.files if !f.path.is_empty() && !f.library && !f.open && !paths.contains(f.path)] {
+            cs.all[i].ws.remove(path)
+        }
+    }
+    cs.all[i].packages = move packages
+    cs.all[i].code = move code
+    cs.all[i].toolchain = toolchain.clone()
+    cs.all[i].surveyed = true
+    cs.all[i].total = if cs.all[i].root.kind is .Loose { 1 } else { paths.len() }
+    cs.all[i].todo = paths.items()
+    cs.all[i].sort()
+    let many = cs.all[i].todo.len()
+    if many > MAX_FILES {
+        cs.all[i].unread = many - MAX_FILES
+        cs.all[i].todo = cs.all[i].todo[many - MAX_FILES..].to_vec()
+        cs.all[i].far -= std.num.min(cs.all[i].far, many - MAX_FILES)
+    }
+    cs.news.push(.Surveyed { root: cs.all[i].root.dir.clone(), toolchain })
+    cs.all[i].finish(mut cs.news)
+}
+
+/// How many files there are to read, and how many of them have been. A program that has been read counts until all are.
+pub fn Checkouts.progress(mut cs: Checkouts) -> Option<(u64, u64)> {
+    let busy = cs.all.any { c => c.listed && c.busy }
+    let done: u64 = 0
+    let total: u64 = 0
+    for c in mut cs.all {
+        c.counted = busy && (c.counted || (c.listed && c.busy))
+        if !c.counted { continue }
+        done += c.total - std.num.min(c.left(), c.total)
+        total += c.total
+    }
+    if busy { .Some((done, total)) } else { .None }
+}

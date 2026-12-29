@@ -1,0 +1,355 @@
+/// The server without its surroundings: it takes what happened and says what is to be done. Only files are looked at
+/// from here. Times are in milliseconds.
+namespace server
+
+/// How the server was started, and where.
+pub struct Setup {
+    /// The toolchain's program, and the arguments that make it a language server.
+    pub blood: str
+    pub args: Vec<str>
+    pub dir: str
+    /// Where toolchains are kept, and where the shell looks for programs.
+    pub home: str
+    pub path: Vec<str>
+    /// Is there once the user was told that the shell does not find the toolchain.
+    pub told: str
+    /// How many pieces of work to give out at once.
+    pub width: u64
+}
+
+pub enum Event {
+    Editor { message: Message }
+    /// The editor is gone, or wants us to be.
+    Leave
+    Native { child: u64, message: Message }
+    NativeGone { child: u64, reason: str, said: str, hopeless: bool }
+    /// What a lint run printed.
+    Linted { printed: str }
+    /// What the toolchain printed about an item, "" if it failed.
+    Manual { name: str, printed: str }
+    Done { done: Done }
+    /// Nothing but time has passed.
+    Tick
+}
+
+pub enum Job {
+    /// A message for the editor.
+    Say { text: str }
+    Native { order: NativeOrder, dir: str }
+    Lint { command: LintCommand }
+    /// Ends the lint run with this number.
+    StopLint { id: u64 }
+    Manual { name: str, dir: str }
+    Work { work: Work }
+    /// Ends the process.
+    Leave { code: u8 }
+}
+
+/// What the editor can do.
+@derive(Copy, Default)
+pub struct Client {
+    pub snippets: bool = false
+    pub watches: bool = false
+    pub refreshes_hints: bool = false
+}
+
+/// Why we asked the editor something.
+priv enum Purpose {
+    Nothing
+    Progress { token: str }
+    /// The toolchain wants to know.
+    Forward { child: u64, id: str }
+}
+
+pub struct Core {
+    pub setup: Setup
+    pub jobs: Vec<Job>
+    pub now: u64
+    /// How much memory is in use, in percent of what we allow ourselves. For the loop to set.
+    pub memory: u64
+    /// Whether there is more to do right away.
+    pub restless: bool
+    pub settings: Settings
+    pub sources: Sources
+    pub client: Client
+    pub root: str
+    pub docs: Vec<Document>
+    pub checkouts: Checkouts
+    pub diagnostics: Diagnostics
+    pub linter: Linter
+    pub native: Native
+    /// Set when the editor can show it.
+    pub progress: Option<Progress>
+    pub requests: Vec<Request>
+    /// What the toolchain says about library items, or nothing yet.
+    pub manuals: Map<str, Option<str>>
+    /// Programs that asked for another toolchain, each mentioned once.
+    pub pins: Set<str>
+    /// Programs that got hints while they were being read, which may know more types later.
+    pub early: Set<str>
+    /// Whether the user knows that a program is too large.
+    pub large: bool
+    /// Numbers for what a request waits for, and what has come of it.
+    pub tickets: u64
+    pub checked: Set<u64>
+    pub fixed: Vec<Fixed>
+    /// When closed files were last compared with the disk: those of a program, or one of them.
+    pub looked: Map<str, u64>
+    priv questions: u64
+    priv asked: Map<str, Purpose>
+    priv flying: u64
+    priv leaving: Option<u8>
+}
+
+pub fn Core.new(move setup: Setup) -> Core {
+    let checkouts = Checkouts.new(setup.blood, setup.home)
+    let root = setup.dir.clone()
+    Core {
+        setup, jobs: [], now: 0, memory: 0, restless: false, settings: Settings {}, sources: Sources {}, client: Client {}, root, docs: [], checkouts,
+        diagnostics: Diagnostics.new(), linter: Linter.new(), native: Native.new(), progress: .None, requests: [], manuals: [], pins: [], early: [],
+        large: false, tickets: 0, checked: [], fixed: [], looked: [], questions: 0, asked: [], flying: 0, leaving: .None,
+    }
+}
+
+/// Takes an event. What is to be done now is in `jobs`.
+pub fn Core.step(mut core: Core, move event: Event, now: u64) needs { std.sys.Fs } {
+    core.now = now
+    core.restless = false
+    match move event {
+        .Editor { message } => core.hear_editor(message)
+        .Leave => core.leave(1)
+        .Native { child, message } => {
+            if core.native.take(child, message, now) { core.hear_native(child, message) }
+        }
+        .NativeGone { child, reason, said, hopeless } => core.native.gone(child, reason, said, hopeless, now)
+        .Linted { printed } => core.take_lint(printed)
+        .Manual { name, printed } => core.manuals.insert(name, .Some(prose_of(printed)))
+        .Done { done } => {
+            core.flying -= 1
+            if core.checkouts.take(move done) is .Some(ticket) { let _ = core.checked.insert(ticket) }
+            core.show_progress()
+        }
+        .Tick => {}
+    }
+    core.tick()
+    core.advance()
+    core.settle_up()
+}
+
+/// When to come back though nothing happens.
+pub fn Core.next_at(core: Core) -> Option<u64> {
+    if core.restless { return .Some(core.now) }
+    let next = std.num.min(core.native.next_at() ?? NEVER, core.linter.next_at() ?? NEVER)
+    for doc in core.docs { next = std.num.min(next, doc.due ?? NEVER) }
+    for r in core.requests { next = std.num.min(next, r.wake) }
+    if next == NEVER { .None } else { .Some(next) }
+}
+
+/// Does what is due, and hears what came of the event.
+priv fn Core.tick(mut core: Core) needs { std.sys.Fs } {
+    for i in 0..core.docs.len() {
+        if (core.docs[i].due ?? NEVER) <= core.now { core.flush(i) }
+    }
+    core.native.tick(core.now)
+    for news in std.mem.take(mut core.native.news) {
+        match news {
+            .Ready => core.resync()
+            .Down { reason, retrying } => core.lose_native(reason, retrying)
+        }
+    }
+    core.hear_checkouts()
+    let docs = std.mem.take(mut core.docs)
+    let next = core.linter.next(core.now) { path => text_in(docs, path) }
+    core.docs = move docs
+    if core.linter.unwanted is .Some(id) {
+        core.linter.unwanted = .None
+        core.jobs.push(.StopLint { id })
+    }
+    if next is .Some(command) { core.jobs.push(.Lint { command }) }
+}
+
+priv fn text_in(docs: [Document], path: str) -> Option<str> {
+    if docs.find_index({ d => d.path == path }) is .Some(i) { .Some(docs[i].text.clone()) } else { .None }
+}
+
+priv fn Core.hear_checkouts(mut core: Core) {
+    for news in std.mem.take(mut core.checkouts.news) {
+        match news {
+            .Surveyed { root, toolchain } => core.compare_toolchain(root, toolchain)
+            .Finished { key } => core.finish_program(key)
+            .NoLibrary => core.log(2, "no std.sig next to the toolchain; standard library completions are off")
+        }
+    }
+}
+
+/// Gives out work, and passes on what was said while the event was handled.
+priv fn Core.settle_up(mut core: Core) needs { std.sys.Fs } {
+    while core.leaving is .None && core.flying < core.setup.width {
+        let .Some(work) = core.checkouts.next_work(core.memory) else { break }
+        core.flying += 1
+        core.jobs.push(.Work { work })
+    }
+    core.hear_checkouts()
+    if core.flying == 0 { core.show_progress() }
+    for (path, list) in std.mem.take(mut core.diagnostics.out) {
+        core.notify("textDocument/publishDiagnostics", "{\"uri\":${json_text(core.uri_for(path))},\"diagnostics\":$list}")
+    }
+    for order in move std.mem.take(mut core.native.orders) {
+        let there = order is .Start { .. } && (std.sys.Fs.exists(core.root) ?? false)
+        core.jobs.push(.Native { order: move order, dir: if there { core.root.clone() } else { core.setup.dir.clone() } })
+    }
+    if core.leaving is .Some(code) && core.native.is_stopped() { core.jobs.push(.Leave { code }) }
+}
+
+priv fn Core.show_progress(mut core: Core) {
+    let .Some(p) = std.mem.take(mut core.progress) else { return }
+    let note = if core.checkouts.progress() is .Some((done, total)) { p.report(core.now, done, total) } else { p.end() }
+    core.progress = .Some(p)
+    core.pass_on(note)
+}
+
+priv fn Core.pass_on(mut core: Core, note: Option<ProgressNote>) {
+    match note {
+        .None => {}
+        .Some(.Create { token }) => core.ask_editor("window/workDoneProgress/create", "{\"token\":${json_text(token)}}", .Progress { token: token.clone() })
+        .Some(.Say { params }) => core.notify("$$/progress", params)
+    }
+}
+
+/// Goes, after the toolchain. The first reason to counts.
+pub fn Core.leave(mut core: Core, code: u8) {
+    if core.leaving is .Some(_) { return }
+    core.leaving = .Some(code)
+    core.linter.stop()
+    core.native.stop(core.now)
+}
+
+// The editor
+
+pub fn Core.notify(mut core: Core, method: str, params: str) { core.jobs.push(.Say { text: notice(method, params) }) }
+
+/// `level` is 1 for errors, 2 for warnings and 3 for the rest.
+pub fn Core.log(mut core: Core, level: u64, message: str) {
+    core.notify("window/logMessage", "{\"type\":$level,\"message\":${json_text("blood: $message")}}")
+}
+
+pub fn Core.show(mut core: Core, level: u64, message: str) { core.notify("window/showMessage", "{\"type\":$level,\"message\":${json_text(message)}}") }
+
+/// Asks the editor something whose answer does not matter.
+pub fn Core.tell_editor(mut core: Core, method: str, params: str) { core.ask_editor(method, params, .Nothing) }
+
+priv fn Core.ask_editor(mut core: Core, method: str, params: str, move purpose: Purpose) {
+    core.questions += 1
+    let id = "\"proxy-${core.questions}\""
+    core.asked.insert(id.clone(), move purpose)
+    core.jobs.push(.Say { text: question(id, method, params) })
+}
+
+priv fn Core.hear_editor(mut core: Core, message: Message) needs { std.sys.Fs } {
+    if !message.method.is_empty() {
+        if message.id.is_empty() { core.note(message.method, message.params) } else { core.receive(message) }
+        return
+    }
+    let .Some(purpose) = core.asked.remove(message.id) else { return }
+    match purpose {
+        .Nothing => {}
+        .Progress { token } => {
+            let .Some(p) = std.mem.take(mut core.progress) else { return }
+            let note: Option<ProgressNote> = if message.error.is_empty() { p.created(token) } else { .None }
+            core.progress = .Some(p)
+            core.pass_on(note)
+        }
+        .Forward { child, id } => {
+            let text = if message.error.is_empty() { answer(id, message.result) } else { error_answer(id, message.error) }
+            core.native.orders.push(.Tell { child, text })
+        }
+    }
+}
+
+// The toolchain
+
+priv fn Core.hear_native(mut core: Core, child: u64, message: Message) {
+    if !message.id.is_empty() {
+        core.ask_editor(message.method, message.params, .Forward { child, id: message.id.clone() })
+    } else if message.method == "textDocument/publishDiagnostics" {
+        let doc = read_json(message.params)
+        core.diagnostics.tell(path_of(json_str(doc.root(), ["uri"])), json_raw_at(doc.root(), ["diagnostics"]))
+    } else {
+        core.notify(message.method, message.params)
+    }
+}
+
+/// Hands a fresh child every open document. What the last one said is for it to say again.
+priv fn Core.resync(mut core: Core) {
+    core.diagnostics.clear(.Native)
+    core.manuals = []
+    for doc in mut core.docs {
+        doc.sent = doc.text.clone()
+        doc.due = .None
+        core.native.tell("textDocument/didOpen", "{\"textDocument\":{\"uri\":${json_text(doc.uri)},\"languageId\":\"blood\",\"version\":${doc.version},\"text\":${json_text(doc.text)}}}")
+    }
+    for c in [(c.root.dir.clone(), c.toolchain.clone()) for c in core.checkouts.all] { core.compare_toolchain(c.0, c.1) }
+}
+
+priv fn Core.lose_native(mut core: Core, reason: str, retrying: bool) {
+    core.log(1, if retrying { "$reason; restarting" } else { "$reason" })
+    if retrying { return }
+    core.diagnostics.clear(.Native)
+    if core.leaving is .None { core.show(1, "$reason. Completion and navigation still work; diagnostics do not.") }
+}
+
+/// Says once when a program asks for another toolchain than the one that runs.
+priv fn Core.compare_toolchain(mut core: Core, root: str, asked: str) {
+    let running = core.native.version.clone()
+    let wanted: view str = if asked.starts_with("v") { asked[1..] } else { asked[0..] }
+    if running.is_empty() || wanted.is_empty() || wanted == running || !core.pins.insert("$root") { return }
+    core.log(2, "$root asks for toolchain $asked, but $running is running. Open that folder, or set the `toolchain` setting.")
+}
+
+// Programs
+
+priv fn Core.finish_program(mut core: Core, key: str) {
+    if core.early.remove(key) { core.refresh_hints() }
+    let .Some(i) = core.checkouts.find(key) else { return }
+    let c = core.checkouts.all[i]
+    if c.unread == 0 || core.large { return }
+    core.large = true
+    let name = std.path.file_name_view(c.root.dir) ?? ""
+    core.show(2, "$name is too large to index whole: ${counted(c)} files are read. References may be incomplete, and most renames are refused.")
+}
+
+/// "3,120 of 6,561", of the files of a program.
+pub fn counted(c: Checkout) -> str { "${grouped(c.total - std.num.min(c.left(), c.total))} of ${grouped(c.total)}" }
+
+pub fn Core.refresh_hints(mut core: Core) {
+    if core.client.refreshes_hints { core.tell_editor("workspace/inlayHint/refresh", "") }
+}
+
+/// Lint results go to whoever they are about.
+priv fn Core.take_lint(mut core: Core, printed: str) needs { std.sys.Fs } {
+    let (accepted, fixed) = core.linter.finish(printed, core.now)
+    for a in move accepted {
+        let Accepted { path, text, findings, edits } = move a
+        core.diagnostics.find(path, text, move findings, edits)
+    }
+    if fixed is .Some(f) { core.fixed.push(f) }
+}
+
+/// What the toolchain prints about an item starts with its signature. Everything after it is prose.
+priv fn prose_of(printed: str) -> str {
+    let lines = std.text.trim(printed).split("\n")
+    let from = lines.find_index({ l => !is_signature_line(l) }) ?? lines.len()
+    std.text.trim(std.text.join(lines[from..].to_vec(), "\n"))
+}
+
+priv fn is_signature_line(line: str) -> bool {
+    if line.starts_with(" ") || line.starts_with("}") || line.starts_with(")") { return true }
+    for word in line.split(" ") {
+        match word {
+            "pub" | "priv" | "linear" | "shareable" | "extern" => {}
+            "fn" | "struct" | "enum" | "trait" | "service" | "layer" | "bundle" | "const" | "type" => return true
+            _ => return false
+        }
+    }
+    false
+}

@@ -1,0 +1,165 @@
+/// What we answer about a place in a file, or about a whole file, without a search. `.None` says that it is too early.
+namespace server
+
+pub fn Core.own_completion(mut core: Core, mut r: Request) -> Option<Own> needs { std.sys.Fs } {
+    let .Some(here) = core.nearby(mut r)? else { return .Some(nothing()) }
+    let c = core.checkouts.all[here.program]
+    let found = complete(c.ws, here.file, here.at, core.client.snippets)
+    if found.items.is_empty() { return .Some(nothing()) }
+    .Some(own_answer(completion_json(c.ws, here.file, here.at, found, found.incomplete || c.busy)))
+}
+
+pub fn Core.own_signature(mut core: Core, mut r: Request) -> Option<Own> needs { std.sys.Fs } {
+    let .Some(here) = core.nearby(mut r)? else { return .Some(nothing()) }
+    let .Some(found) = signature_help(core.checkouts.all[here.program].ws, here.file, here.at) else { return .Some(nothing()) }
+    .Some(own_answer(signature_json(found)))
+}
+
+pub fn Core.own_highlights(mut core: Core, mut r: Request) -> Option<Own> needs { std.sys.Fs } {
+    let .Some(here) = core.nearby(mut r)? else { return .Some(nothing()) }
+    let ws = core.checkouts.all[here.program].ws
+    let found = highlights(ws, here.file, here.at)
+    .Some(if found.is_empty() { nothing() } else { own_list(highlights_json(ws, here.file, found)) })
+}
+
+pub fn Core.own_outline(mut core: Core, r: Request) -> Own needs { std.sys.Fs } {
+    let .Some(here) = core.here(r) else { return nothing() }
+    let ws = core.checkouts.all[here.program].ws
+    let tables = Tables.new()
+    own_list(outlines_json(ws, here.file, mut tables, document_symbols(ws, here.file)))
+}
+
+pub fn Core.own_folds(mut core: Core, r: Request) -> Own needs { std.sys.Fs } {
+    let .Some(here) = core.here(r) else { return nothing() }
+    let ws = core.checkouts.all[here.program].ws
+    own_list(folds_json(ws, here.file, folds(ws, here.file)))
+}
+
+pub fn Core.own_hints(mut core: Core, mut r: Request) -> Option<Own> needs { std.sys.Fs } {
+    let want = HintKinds { types: core.settings.types, arguments: core.settings.arguments }
+    let .Some(here) = core.nearby(mut r)? else { return .Some(nothing()) }
+    if !want.types && !want.arguments { return .Some(nothing()) }
+    if core.checkouts.all[here.program].busy { let _ = core.early.insert(core.checkouts.all[here.program].key.clone()) }
+    let ws = core.checkouts.all[here.program].ws
+    let doc = read_json(r.params)
+    let zero = Position { line: 0, character: 0 }
+    let asked = json_at(doc.root(), ["range"], Range { start: zero, end: zero }, read_range)
+    let text: view str = ws.files[here.file].text
+    let table = Lines.new(text)
+    let found = inlay_hints(ws, here.file, table.offset(text, asked.start), table.offset(text, asked.end), want)
+    .Some(own_list(hints_json(ws, here.file, found)))
+}
+
+/// The declarations that a query finds in all programs of the window, the best ones first.
+pub fn Core.own_matches(mut core: Core, mut r: Request) -> Option<Own> {
+    if core.checkouts.looking > 0 { return .None }
+    if r.until == 0 { r.until = core.now + PROGRAM_WAIT }
+    let shown = core.checkouts.shown()
+    if core.now < r.until && shown.any({ i => core.checkouts.all[i].busy }) {
+        r.wait(r.until)
+        return .None
+    }
+    let doc = read_json(r.params)
+    let query = json_str(doc.root(), ["query"])
+    let found: Vec<(u64, u64, u64, Match)> = []
+    for i in shown {
+        core.checkouts.all[i].ws.settle()
+        let ws = core.checkouts.all[i].ws
+        for m in workspace_symbols(ws, query) { found.push((m.score, ws.decl(m.id).full.len(), i, m)) }
+    }
+    found.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+    found.truncate(MOST_MATCHES)
+    // Each program has files, and so tables, of its own.
+    let tables = [Tables.new() for _ in core.checkouts.all]
+    .Some(own_list([core.match_json(core.checkouts.all[i].ws, mut tables[i], m) for (_, _, i, m) in found]))
+}
+
+const MOST_MATCHES: u64 = 200
+
+// Places
+
+/// Places that a feature finds here. A closed file that changed though nobody said so is read again first.
+pub fn Core.own_places(mut core: Core, here: Option<Here>, r: Request, find: (Workspace, u64, u64) -> Vec<Place>) -> Option<Own> needs { std.sys.Fs } {
+    let .Some(first) = here else { return .Some(nothing()) }
+    let found = find(core.checkouts.all[first.program].ws, first.file, first.at)
+    if core.reread(first.program, found) {
+        let .Some(again) = core.here(r) else { return .Some(nothing()) }
+        found = find(core.checkouts.all[again.program].ws, again.file, again.at)
+    }
+    .Some(own_list(core.places_json(core.checkouts.all[first.program].ws, found)))
+}
+
+/// Whether one of the files changed since it was read. They are up to date now.
+priv fn Core.reread(mut core: Core, program: u64, places: [Place]) -> bool needs { std.sys.Fs } {
+    let seen: Set<u64> = []
+    let changed = false
+    for p in places {
+        if seen.insert(p.file) && core.checkouts.refresh(program, p.file) { changed = true }
+    }
+    changed
+}
+
+// Documentation
+
+/// What the toolchain says about a library item, asked once until it starts anew.
+priv fn Core.manual(mut core: Core, name: str) -> Option<str> {
+    if core.manuals.get_cloned_str(name) is .Some(known) { return known }
+    core.manuals.insert("$name", .None)
+    core.jobs.push(.Manual { name: "$name", dir: core.root.clone() })
+    .None
+}
+
+/// Signature and documentation of a declaration, as Markdown.
+priv fn Core.explain(mut core: Core, program: u64, id: DeclId) -> Option<str> {
+    let ws = core.checkouts.all[program].ws
+    let doc = if ws.is_library(id) { core.manual(ws.decl(id).full.clone())? } else { "" }
+    .Some(documentation(core.checkouts.all[program].ws, id, doc))
+}
+
+/// The toolchain has no locals or fields, and answers with the item around them instead. So ours goes first when it is
+/// better, and an answer about something else is none.
+pub fn Core.hover_over(mut core: Core, mut r: Request) -> Option<Outcome> needs { std.sys.Fs } {
+    if r.theirs is .Unasked {
+        if core.nearby(mut r)? is .Some(here) {
+            let ws = core.checkouts.all[here.program].ws
+            let found = hover(ws, here.file, here.at)
+            if found is .Some(h) && h.sure { return answered(hover_json(ws, here.file, Span { s: h.s, e: h.e }, h.text)) }
+            r.strange = found is .None
+        }
+    }
+    let outcome = core.prefer(mut r, "hoverProvider")?
+    if r.strange && outcome is .Answer { json } && is_elsewhere(json, r.position.line) { return answered("null") }
+    .Some(outcome)
+}
+
+/// Whether a hover is about several lines that start on another one.
+priv fn is_elsewhere(hover: str, line: u64) -> bool {
+    let doc = read_json(hover)
+    let zero = Position { line: 0, character: 0 }
+    let range = json_at(doc.root(), ["range"], Range { start: zero, end: zero }, read_range)
+    range.end.line > range.start.line && range.start.line != line
+}
+
+pub fn Core.own_hover(mut core: Core, r: Request) -> Option<Own> needs { std.sys.Fs } {
+    let .Some(here) = core.here(r) else { return .Some(nothing()) }
+    let .Some(found) = hover(core.checkouts.all[here.program].ws, here.file, here.at) else { return .Some(nothing()) }
+    let text = if found.library is .Some(id) { core.explain(here.program, id)? } else { found.text.clone() }
+    .Some(own_answer(hover_json(core.checkouts.all[here.program].ws, here.file, Span { s: found.s, e: found.e }, text)))
+}
+
+/// Adds the documentation to an item of a completion.
+pub fn Core.resolve_item(mut core: Core, mut r: Request) -> Option<Outcome> needs { std.sys.Fs } {
+    let doc = read_json(r.params)
+    let name = json_str(doc.root(), ["data", "q"])
+    if name.is_empty() {
+        core.ask_native(mut r, ["completionProvider", "resolveProvider"])
+        if core.awaits_native(mut r, false) { return .None }
+        return answered(if r.theirs is .Said { json } { json.clone() } else { r.params.clone() })
+    }
+    if json_truthy(doc.root(), ["documentation"]) { return answered(r.params) }
+    let .Some(i) = core.checkouts.known(r.path) else { return answered(r.params) }
+    core.checkouts.all[i].ws.settle()
+    let .Some(id) = core.checkouts.all[i].ws.named(name) else { return answered(r.params) }
+    let text = core.explain(i, id)?
+    answered(if text.is_empty() { r.params.clone() } else { with_fields(r.params, [("documentation", markdown_json(text))]) })
+}

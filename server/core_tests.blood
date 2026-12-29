@@ -1,0 +1,333 @@
+/// A session with the editor and the toolchain, step by step.
+namespace server.core_tests
+
+const DOC: str = "'textDocument':{'uri':'file:///p/a.blood'}"
+const AT: str = "'position':{'line':0,'character':0}"
+
+test "says what both can do, once the toolchain has started" {
+    provide { std.sys.MemFs } {
+        let b = server.bench_tests.Bench.new()
+        let id = b.ask("initialize", "{'rootUri':'file:///p','capabilities':{'general':{'x':1}},'initializationOptions':{'blood':{'lint':false},'settings':{}}}")
+        assert b.told[0] == "start 1" && b.told[1].contains(server.bench_tests.js("'general':{'x':1,'positionEncodings':['utf-16']}"))
+        assert b.told[1].contains(server.bench_tests.js("'initializationOptions':{'lint':false}"))
+        b.wait(4000)
+        assert b.reply(id) == []
+        b.native(1, "{'serverInfo':{'version':'9'},'capabilities':{'hoverProvider':{'x':1},'completionProvider':{'triggerCharacters':[':','.']},'executeCommandProvider':{'commands':['go']}}}")
+        let reply = b.reply(id)[0].clone()
+        for part in ["'serverInfo':{'name':'blood','version':'9'}", "'hoverProvider':{'x':1}", "'triggerCharacters':['.','@',':']", "'commands':['blood.lintFix','go']", "'renameProvider':{'prepareProvider':true}"] {
+            assert reply.contains(part)
+        }
+        assert b.passed("initialized") == ["{}"]
+    }
+}
+
+test "does not wait for ever for a toolchain that is silent or not there" {
+    provide { std.sys.MemFs } {
+        let silent = server.bench_tests.Bench.new()
+        let id = silent.ask("initialize", "{}")
+        silent.wait(4999)
+        assert silent.reply(id) == []
+        silent.wait(1)
+        assert silent.reply(id).len() == 1
+        // What it can do is asked for once it is there.
+        silent.open("/p/a.blood", "namespace a\n")
+        silent.native(1, "{'capabilities':{'definitionProvider':true}}")
+        assert silent.passed("textDocument/didOpen").len() == 1
+        let where = silent.ask("textDocument/definition", "{$DOC,$AT}")
+        silent.native(silent.last(), "[{'uri':'x'}]")
+        assert silent.reply(where) == ["result':[{'uri':'x'}]}"]
+
+        let missing = server.bench_tests.Bench.new()
+        let first = missing.ask("initialize", "{}")
+        missing.hear(.NativeGone { child: 1, reason: "spawn /bin/blood ENOENT", said: "", hopeless: true })
+        assert missing.reply(first).len() == 1 && missing.heard("window/showMessage").len() == 1
+        assert missing.heard("window/showMessage")[0].contains("spawn /bin/blood ENOENT. Completion and navigation still work")
+    }
+}
+
+test "passes on what it does not know" {
+    provide { std.sys.MemFs } {
+        let b = server.bench_tests.started("{}", "")
+        let good = b.ask("blood/think", "{'x':1}")
+        assert b.passed("blood/think") == ["{'x':1}"]
+        let n = b.last()
+        b.wait(100_000)
+        b.native(n, "7")
+        let bad = b.ask("blood/think", "{}")
+        b.hear(.Native { child: 1, message: server.Message { id: "\"proxy-${b.last()}\"", error: server.bench_tests.js("{'code':5,'message':'no'}") } })
+        let lost = b.ask("blood/think", "{}")
+        b.hear(.NativeGone { child: 1, reason: "blood lsp stopped (3)", said: "", hopeless: false })
+        let late = b.ask("blood/think", "{}")
+        assert b.reply(good) == ["result':7}"] && b.reply(bad) == ["error':{'code':5,'message':'no'}}"]
+        assert b.reply(lost) == ["error':{'code':-32099,'message':'connection closed'}}"] && b.reply(late) == ["result':null}"]
+        // Its own questions go to the editor, and the answers back.
+        b.wait(1000)
+        b.hear(.Native { child: 2, message: server.Message { id: "4", method: "workspace/configuration", params: "[]" } })
+        assert b.heard("workspace/configuration") == ["[]"]
+        b.hear(.Editor { message: server.Message { id: "\"proxy-1\"", result: "[1]" } })
+        assert b.told[b.told.len() - 1] == server.bench_tests.js("{'jsonrpc':'2.0','id':4,'result':[1]}")
+    }
+}
+
+test "the toolchain's answer wins unless it is empty" {
+    provide { std.sys.MemFs } {
+        let b = server.bench_tests.started("{'definitionProvider':true}", "")
+        b.open("/p/a.blood", "namespace a\n")
+        let full = b.ask("textDocument/definition", "{$DOC,$AT}")
+        b.native(b.last(), "{'uri':'x'}")
+        assert b.reply(full) == ["result':{'uri':'x'}}"]
+        let empty = b.ask("textDocument/definition", "{$DOC,$AT}")
+        b.wait(400)
+        assert b.reply(empty) == []
+        b.native(b.last(), "[]")
+        assert b.reply(empty) == ["result':[]}"]
+        // Nobody else knows, so there is no hurry. In the end ours counts.
+        let slow = b.ask("textDocument/definition", "{$DOC,$AT}")
+        b.wait(29_000)
+        assert b.reply(slow) == []
+        b.wait(1000)
+        assert b.reply(slow) == ["result':[]}"]
+        // A folding that we know does not wait for one that may come.
+        let f = server.bench_tests.started("{'foldingRangeProvider':true,'documentFormattingProvider':true}", "")
+        f.open("/p/a.blood", "namespace a\nfn f() {\na()\n}\n")
+        let ours = f.ask("textDocument/formatting", "{$DOC,'options':{}}")
+        f.native(f.last(), "null")
+        assert f.reply(ours) == ["result':[{'range':{'start':{'line':2,'character':0},'end':{'line':3,'character':0}},'newText':'    a()\\n'}]}"]
+    }
+}
+
+test "a cancelled request is answered at once, and only once" {
+    provide { std.sys.MemFs } {
+        let b = server.bench_tests.started("{'definitionProvider':true}", "")
+        b.open("/p/a.blood", "namespace a\n")
+        let id = b.ask("textDocument/definition", "{$DOC,$AT}")
+        let n = b.last()
+        b.notify("$$/cancelRequest", "{'id':$id}")
+        assert b.reply(id) == ["error':{'code':-32800,'message':'cancelled'}}"]
+        assert b.passed("$$/cancelRequest") == ["{'id':'proxy-$n'}"]
+        b.native(n, "[{'uri':'x'}]")
+        b.wait(60_000)
+        assert b.reply(id).len() == 1
+    }
+}
+
+test "merges a burst of edits into one text for the toolchain" {
+    provide { std.sys.MemFs } {
+        let b = server.bench_tests.started("{'hoverProvider':true}", "")
+        b.open("/p/a.blood", "namespace a\nx😀y\n")
+        b.typed("/p/a.blood", 1, 3, 1, "a")
+        b.wait(100)
+        b.typed("/p/a.blood", 1, 4, 0, "b\\nc")
+        assert b.core.docs[0].text == "namespace a\nx😀ab\nc\n"
+        b.wait(119)
+        assert b.passed("textDocument/didChange") == []
+        b.wait(1)
+        assert b.passed("textDocument/didChange") == ["{'textDocument':{'uri':'file:///p/a.blood','version':2},'contentChanges':[{'text':'namespace a\\nx😀ab\\nc\\n'}]}"]
+        // A question about the file brings it up to date first.
+        b.typed("/p/a.blood", 0, 0, 0, "/")
+        let _ = b.ask("textDocument/hover", "{$DOC,$AT}")
+        assert b.passed("textDocument/didChange").len() == 2 && b.told[b.told.len() - 1].contains("textDocument/hover")
+    }
+}
+
+fn lines(from: u64, to: u64) -> str {
+    "{$DOC,'range':{'start':{'line':$from,'character':0},'end':{'line':$to,'character':1}},'options':{'tabSize':4,'insertSpaces':true}}"
+}
+
+test "formats what is asked for" {
+    provide { std.sys.MemFs } {
+        let b = server.bench_tests.started("{}", "")
+        b.open("/p/a.blood", "namespace a\nfn f() {\na()\nb()\nc()\n}\n")
+        let one = b.ask("textDocument/rangeFormatting", lines(3, 3))
+        assert b.reply(one) == ["result':[{'range':{'start':{'line':3,'character':0},'end':{'line':4,'character':0}},'newText':'    b()\\n'}]}"]
+        let none = b.ask("textDocument/rangeFormatting", lines(0, 0))
+        assert b.reply(none) == ["result':[]}"]
+        let tabs = b.ask("textDocument/formatting", "{$DOC,'options':{'tabSize':8,'insertSpaces':false}}")
+        assert b.reply(tabs)[0].contains("'newText':'\\ta()\\n'")
+        let wide = b.ask("textDocument/formatting", "{$DOC,'options':{'tabSize':1000000000,'insertSpaces':true}}")
+        assert b.reply(wide)[0].len() < 2000
+        b.notify("workspace/didChangeConfiguration", "{'settings':{'blood':{'format':false}}}")
+        let off = b.ask("textDocument/formatting", "{$DOC,'options':{}}")
+        assert b.reply(off) == ["result':null}"]
+    }
+}
+
+const CODE: str = "namespace a\nfn f() {\n    let unused = 1\n}\n"
+
+/// What a lint run prints about `unused`.
+fn finding(fixable: bool) -> str {
+    server.bench_tests.js("{'findings':[{'rule':'unused_local','message':'never read','severity':'warning','fixable':$fixable,'site':{'kind':'expr'},'span':{'file':'a.blood','byte_lo':29,'byte_hi':35}}]}")
+}
+
+test "joins compiler errors with lint findings, which move with edits" {
+    provide { std.sys.MemFs } {
+        server.bench_tests.write("/p/package.blood", "Package { name: \"a\" }")?
+        server.bench_tests.write("/p/a.blood", CODE)?
+        let b = server.bench_tests.started("{}", "")
+        b.open("/p/a.blood", CODE)
+        b.compile()
+        assert b.heard("textDocument/publishDiagnostics").len() == 1
+        b.wait(299)
+        assert b.lints == []
+        b.wait(1)
+        assert b.lints == ["lint --json /p/a.blood"]
+        b.hear(.Linted { printed: finding(false) })
+        let both = b.heard("textDocument/publishDiagnostics")
+        assert both.len() == 2 && both[1].contains("'code':'bad'") && both[1].contains("'start':{'line':2,'character':8}")
+        b.typed("/p/a.blood", 1, 0, 0, "\\n")
+        // The editor moves what it shows by itself, until the compiler has seen the edit too.
+        assert b.heard("textDocument/publishDiagnostics").len() == 2
+        b.compile()
+        let moved = b.heard("textDocument/publishDiagnostics")
+        assert moved[moved.len() - 1].contains("'start':{'line':3,'character':8}")
+        // Turned off, they go. On again, only a file that is saved gets some.
+        b.notify("workspace/didChangeConfiguration", "{'settings':{'lint':false}}")
+        let off = b.heard("textDocument/publishDiagnostics")
+        assert !off[off.len() - 1].contains("unused_local")
+        b.notify("workspace/didChangeConfiguration", "{'settings':{}}")
+        b.wait(300)
+        assert b.lints.len() == 1
+    }
+}
+
+test "the lint fix command rewrites the saved file and refuses an unsaved one" {
+    provide { std.sys.MemFs } {
+        server.bench_tests.write("/p/package.blood", "Package { name: \"a\" }")?
+        server.bench_tests.write("/p/a.blood", CODE)?
+        let b = server.bench_tests.started("{}", ",'initializationOptions':{'lint':true}")
+        b.open("/p/a.blood", CODE)
+        let command = "{'command':'blood.lintFix','arguments':['file:///p/a.blood']}"
+        let good = b.ask("workspace/executeCommand", command)
+        b.wait(0)
+        assert b.lints == ["lint --json --fix /p/a.blood"] && b.reply(good) == []
+        server.bench_tests.write("/p/a.blood", "namespace a\nfn f() {\n}\n")?
+        b.hear(.Linted { printed: server.bench_tests.js("{'ok':true,'lint':{'findings':[]}}") })
+        assert b.reply(good) == ["result':null}"]
+        // Once the editor shows what the fix wrote, that is linted.
+        b.typed("/p/a.blood", 2, 0, 18, "")
+        b.wait(0)
+        assert b.lints.len() == 1
+        b.notify("textDocument/didChange", "{'textDocument':{'uri':'file:///p/a.blood','version':3},'contentChanges':[{'text':'namespace a\\nfn f() {\\n}\\n'}]}")
+        b.wait(0)
+        assert b.lints.len() == 2
+        b.hear(.Linted { printed: "" })
+
+        let same = b.ask("workspace/executeCommand", command)
+        b.wait(0)
+        b.hear(.Linted { printed: finding(false) })
+        assert b.reply(same) == ["result':null}"] && b.heard("window/showMessage") == ["{'type':3,'message':'1 finding has no automatic fix.'}"]
+        let broken = b.ask("workspace/executeCommand", command)
+        b.wait(0)
+        b.hear(.Linted { printed: server.bench_tests.js("{'ok':false,'diagnostics':['no such name\\n --> here']}") })
+        assert b.reply(broken) == ["error':{'code':-32803,'message':'`blood lint --fix` failed. no such name'}}"]
+        b.typed("/p/a.blood", 0, 0, 0, "/")
+        let unsaved = b.ask("workspace/executeCommand", command)
+        assert b.reply(unsaved)[0].contains("Save the file first")
+    }
+}
+
+test "asks to hear of files, and says once that the shell does not find the toolchain" {
+    provide { std.sys.MemFs } {
+        server.bench_tests.write("/bin/other", "")?
+        let b = server.bench_tests.started("{}", ",'capabilities':{'workspace':{'didChangeWatchedFiles':{'dynamicRegistration':true}}}")
+        assert b.heard("client/registerCapability").len() == 1
+        // `/bin/blood` is not there at all, which is said elsewhere.
+        assert b.heard("window/showMessage") == []
+        server.bench_tests.write("/bin/blood", "")?
+        b.core.setup.path = ["", "/usr/bin"]
+        b.notify("initialized", "{}")
+        assert b.heard("window/showMessage")[0].contains("needs `blood` on your PATH. Add /bin to it.")
+        b.notify("initialized", "{}")
+        assert b.heard("window/showMessage").len() == 1
+    }
+}
+
+test "a fresh child gets every open document, and a program that asks for another one is mentioned once" {
+    provide { std.sys.MemFs } {
+        server.bench_tests.write("/p/package.blood", "Package { name: \"a\", toolchain: \"v8\" }")?
+        server.bench_tests.write("/home/default/share/skill/std.sig", "")?
+        server.bench_tests.write("/p/a.blood", "namespace a\n")?
+        let b = server.bench_tests.started("{}", "")
+        b.open("/p/a.blood", "namespace a\n")
+        assert b.heard("window/logMessage") == ["{'type':2,'message':'blood: /p asks for toolchain v8, but 9 is running. Open that folder, or set the `toolchain` setting.'}"]
+        b.hear(.NativeGone { child: 1, reason: "blood lsp stopped (3)", said: "oh\nno\n", hopeless: false })
+        assert b.heard("window/logMessage")[1].contains("blood lsp stopped (3): oh no; restarting")
+        b.typed("/p/a.blood", 0, 0, 0, "/")
+        b.wait(1000)
+        assert b.told.contains("start 2")
+        let hello = b.last()
+        b.hear(.Native { child: 2, message: server.Message { id: "\"proxy-$hello\"", result: server.bench_tests.js("{'serverInfo':{'version':'9'},'capabilities':{}}") } })
+        let opened = b.passed("textDocument/didOpen")
+        assert opened.len() == 2 && opened[1].contains("'version':2,'text':'/namespace a\\n'")
+        assert b.passed("textDocument/didChange") == [] && b.heard("window/logMessage").len() == 2
+    }
+}
+
+test "leaves after the toolchain has" {
+    provide { std.sys.MemFs } {
+        let b = server.bench_tests.started("{}", "")
+        let id = b.ask("shutdown", "null")
+        assert b.passed("shutdown") == ["null"] && b.reply(id) == []
+        b.native(b.last(), "null")
+        assert b.passed("exit") == [""]
+        b.hear(.NativeGone { child: 1, reason: "blood lsp stopped (0)", said: "", hopeless: false })
+        assert b.reply(id) == ["result':null}"] && b.left is .None
+        b.notify("exit", "")
+        assert b.left == .Some(0)
+        // One that hears nothing is ended by force.
+        let deaf = server.bench_tests.started("{}", "")
+        deaf.hear(.Leave)
+        deaf.wait(1300)
+        assert deaf.told[deaf.told.len() - 1] == "kill 1" && deaf.left is .None
+        deaf.hear(.NativeGone { child: 1, reason: "", said: "", hopeless: false })
+        assert deaf.left == .Some(1) && deaf.heard("window/showMessage") == []
+    }
+}
+
+test "asks the toolchain about a library item once" {
+    provide { std.sys.MemFs } {
+        server.bench_tests.write("/home/default/share/skill/std.sig", "fn std.Vec.push<T>(mut v: std.Vec<T>, move x: T)\n")?
+        server.bench_tests.write("/p/package.blood", "Package { name: \"a\" }")?
+        server.bench_tests.write("/p/a.blood", "namespace a\n")?
+        let b = server.bench_tests.started("{}", "")
+        b.open("/p/a.blood", "namespace a\n")
+        let item = "{'label':'push','data':{'q':'std.Vec.push','path':'/p/a.blood'}}"
+        let first = b.ask("completionItem/resolve", item)
+        assert b.lookups == ["std.Vec.push"] && b.reply(first) == []
+        b.hear(.Manual { name: "std.Vec.push", printed: "pub fn std.Vec.push<T>(\n    mut v: Vec<T>,\n)\nAdds an item at the end.\n" })
+        assert b.reply(first)[0].contains("'documentation':{'kind':'markdown'")
+        assert b.core.manuals.get_cloned("std.Vec.push") == .Some(.Some("Adds an item at the end."))
+        let second = b.ask("completionItem/resolve", item)
+        assert b.lookups.len() == 1 && b.reply(second).len() == 1
+        // One that is not ours goes back as it came.
+        let other = b.ask("completionItem/resolve", "{'label':'x'}")
+        assert b.reply(other) == ["result':{'label':'x'}}"]
+    }
+}
+
+test "a program too large for the memory is mentioned once" {
+    provide { std.sys.MemFs } {
+        server.bench_tests.write("/p/package.blood", "Package { name: \"a\" }")?
+        server.bench_tests.write("/p/a.blood", "namespace a\n")?
+        server.bench_tests.write("/p/b.blood", "namespace a\n")?
+        let b = server.bench_tests.Bench.new()
+        b.core.memory = 95
+        let _ = b.ask("initialize", "{'rootUri':'file:///p'}")
+        let said = b.heard("window/showMessage")
+        assert said == ["{'type':2,'message':'p is too large to index whole: 0 of 3 files are read. References may be incomplete, and most renames are refused.'}"]
+    }
+}
+
+test "a message that says nothing is logged, and the next one works" {
+    provide { std.sys.MemFs } {
+        let b = server.bench_tests.started("{}", "")
+        for method in ["textDocument/didOpen", "textDocument/didChange", "workspace/didChangeWatchedFiles", "workspace/didChangeWorkspaceFolders"] { b.notify(method, "null") }
+        assert b.heard("window/logMessage")[0].contains("textDocument/didOpen failed")
+        for method in ["textDocument/hover", "textDocument/rename", "textDocument/formatting", "callHierarchy/incomingCalls", "completionItem/resolve", "workspace/executeCommand"] {
+            let id = b.ask(method, "null")
+            // The toolchain may know the command.
+            b.wait(30_000)
+            assert b.reply(id).len() == 1
+        }
+    }
+}

@@ -1,0 +1,71 @@
+/// "Indexing Blood: 3,120 / 6,561", for as long as it takes.
+namespace server
+
+/// Work shorter than this is not worth mentioning, and numbers need not change more often than that. In milliseconds.
+const LONG: u64 = 1000
+const OFTEN: u64 = 200
+
+pub struct Progress {
+    priv title: str
+    priv began: Option<u64> = .None
+    priv said: Option<u64> = .None
+    /// By which name the editor was asked to show us, and whether it does.
+    priv token: Option<str> = .None
+    priv shown: bool = false
+    priv count: u64 = 0
+    priv latest: str = ""
+}
+
+/// What the editor is to be told.
+pub enum ProgressNote {
+    Create { token: str }
+    /// The parameters of `$/progress`.
+    Say { params: str }
+}
+
+pub fn Progress.new(title: str) -> Progress { Progress { title: "$title" } }
+
+/// Says how far the work is, if it is time to.
+pub fn Progress.report(mut p: Progress, now: u64, done: u64, total: u64) -> Option<ProgressNote> {
+    let percent = if total > 0 { 100 * done / total } else { 0 }
+    p.latest = "\"message\":\"${grouped(done)} / ${grouped(total)}\",\"percentage\":$percent"
+    let began = p.began ?? now
+    p.began = .Some(began)
+    if now - began < LONG { return .None }
+    let .Some(said) = p.said else {
+        p.said = .Some(now)
+        p.count += 1
+        p.token = .Some("blood-${p.count}")
+        return .Some(.Create { token: "blood-${p.count}" })
+    }
+    if now - said < OFTEN { return .None }
+    p.said = .Some(now)
+    if p.shown { p.say("{\"kind\":\"report\",${p.latest}}") } else { .None }
+}
+
+/// The editor shows us now, unless the work is done already.
+pub fn Progress.created(mut p: Progress, token: str) -> Option<ProgressNote> {
+    if p.token != .Some("$token") { return .None }
+    p.shown = true
+    p.say("{\"kind\":\"begin\",\"title\":${json_text(p.title)},${p.latest}}")
+}
+
+pub fn Progress.end(mut p: Progress) -> Option<ProgressNote> {
+    let last = if p.shown { p.say("{\"kind\":\"end\"}") } else { .None }
+    p.began = .None
+    p.said = .None
+    p.token = .None
+    p.shown = false
+    last
+}
+
+priv fn Progress.say(p: Progress, value: str) -> Option<ProgressNote> {
+    .Some(.Say { params: "{\"token\":${json_text(p.token ?? "")},\"value\":$value}" })
+}
+
+/// `3120` as `3,120`.
+pub fn grouped(n: u64) -> str {
+    if n < 1000 { return "$n" }
+    let rest = "${n % 1000}"
+    "${grouped(n / 1000)},${"0".repeat(3 - rest.len())}$rest"
+}

@@ -25,6 +25,16 @@
         };
       };
 
+      # The compiler the server is written for, as its manifest pins it. There is none for Intel Macs.
+      bloodSdk = {
+        version = lib.head (lib.match ".*toolchain: \"([0-9.]+)\".*" (lib.readFile ./server/package.blood));
+        platforms = {
+          x86_64-linux = { name = "linux-x86_64"; sha256 = "48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6"; };
+          aarch64-linux = { name = "linux-arm64"; sha256 = "5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870"; };
+          aarch64-darwin = { name = "macos-arm64"; sha256 = "d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028"; };
+        };
+      };
+
       perSystem = lib.genAttrs (lib.attrNames wasiSdk.platforms) (
         system:
         let
@@ -48,13 +58,57 @@
               installPhase = "cp -r . $out";
             };
 
+          hasBlood = bloodSdk.platforms ? ${system};
+
+          blood =
+            let platform = bloodSdk.platforms.${system};
+            in pkgs.stdenv.mkDerivation {
+              pname = "blood";
+              inherit (bloodSdk) version;
+              src = pkgs.fetchurl {
+                url = "https://github.com/anomalyco/blood/releases/download/v${bloodSdk.version}/blood-${bloodSdk.version}-${platform.name}.tar.gz";
+                inherit (platform) sha256;
+              };
+              sourceRoot = ".";
+              nativeBuildInputs = [ pkgs.makeWrapper ] ++ lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.autoPatchelfHook;
+              buildInputs = lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.stdenv.cc.cc.lib;
+              dontStrip = true;
+              # It looks for its library beside itself, and for a C compiler and linker on the PATH.
+              installPhase = ''
+                mkdir -p $out/lib/blood $out/bin
+                cp -r blood std-store share $out/lib/blood/
+                makeWrapper $out/lib/blood/blood $out/bin/blood --suffix PATH : ${lib.makeBinPath [ pkgs.clang pkgs.lld ]}
+              '';
+            };
+
+          server = pkgs.stdenv.mkDerivation {
+            pname = "blood-server";
+            inherit (manifest) version;
+            src = lib.fileset.toSource {
+              root = ./.;
+              fileset = lib.fileset.unions [
+                ./.github/smoke.sh
+                (lib.fileset.difference (lib.fileset.fileFilter (file: file.hasExt "blood") ./server) (lib.fileset.maybeMissing ./server/test))
+              ];
+            };
+            nativeBuildInputs = [ blood ];
+            buildPhase = ''
+              export HOME=$TMPDIR
+              (cd server && BLOOD_CPU=generic blood build server.main -o ../blood-server)
+            '';
+            installPhase = "install -D blood-server $out/bin/blood-server";
+            doInstallCheck = true;
+            installCheckPhase = "bash .github/smoke.sh $out/bin/blood-server";
+            meta.mainProgram = "blood-server";
+          };
+
           extension = pkgs.stdenv.mkDerivation {
             pname = "zed-blood";
             inherit (manifest) version;
             src = lib.fileset.toSource {
               root = ./.;
               fileset = lib.fileset.unions [
-                ./Cargo.toml ./Cargo.lock ./LICENSE ./extension.toml ./grammar/src ./languages ./server ./snippets ./src
+                ./Cargo.toml ./Cargo.lock ./LICENSE ./extension.toml ./grammar/src ./languages ./snippets ./src
               ];
             };
             cargoDeps = pkgs.rustPlatform.importCargoLock { lockFile = ./Cargo.lock; };
@@ -101,10 +155,10 @@
           };
         in
         {
-          packages = { default = extension; inherit wasi-sdk; };
+          packages = { default = extension; inherit wasi-sdk; } // lib.optionalAttrs hasBlood { inherit blood server; };
           apps.default = { type = "app"; program = lib.getExe install; meta.description = "Install the extension into Zed"; };
           devShells.default = pkgs.mkShell {
-            packages = [ rust pkgs.nodejs pkgs.tree-sitter ];
+            packages = [ rust pkgs.nodejs pkgs.tree-sitter ] ++ lib.optional hasBlood blood;
             env = { WASI_SDK_PATH = "${wasi-sdk}"; RUSTC_WRAPPER = ""; };
           };
         }

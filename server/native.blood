@@ -1,0 +1,238 @@
+/// The toolchain's own `blood lsp`, restarted when it dies. This keeps track of it and says what to do; others run it.
+namespace server
+
+const RESTARTS: u64 = 5
+/// In milliseconds: how long it may take to answer a question, to say goodbye, and to leave after that.
+const ANSWER: u64 = 30_000
+const GOODBYE: u64 = 1000
+const LEAVE: u64 = 300
+/// A child that lived this long did not die of what it was started with.
+const WELL: u64 = 60_000
+
+/// What to do with the child.
+pub enum NativeOrder {
+    /// Starts one. What it says and does is reported with this number.
+    Start { child: u64 }
+    Tell { child: u64, text: str }
+    Kill { child: u64 }
+}
+
+pub enum Reply {
+    Result { json: str }
+    Error { json: str }
+    /// It took too long, or it is not there.
+    None
+}
+
+/// What the loop wants to know about.
+pub enum NativeNews {
+    /// It answers.
+    Ready
+    /// It is gone, and whether it will be started again.
+    Down { reason: str, retrying: bool }
+}
+
+@derive(Copy)
+priv enum Farewell {
+    Staying
+    /// Asked to shut down, or to exit, until then.
+    Asked { until: u64 }
+    Leaving { until: u64 }
+    /// It is being ended by force.
+    Killed
+    Gone
+}
+
+pub struct Native {
+    /// What it said it can do, as JSON, and which version it is.
+    pub capabilities: str
+    pub version: str
+    pub up: bool
+    pub orders: Vec<NativeOrder>
+    pub news: Vec<NativeNews>
+    /// Whether the first child has answered `initialize`, or cannot.
+    pub greeted: bool
+    priv params: str
+    /// The number of the child, and whether it runs.
+    priv child: u64
+    priv alive: bool
+    priv since: u64
+    priv failures: u64
+    priv retry_at: Option<u64>
+    priv farewell: Farewell
+    priv questions: u64
+    /// Until when each question may take.
+    priv waiting: Map<u64, u64>
+    priv replies: Map<u64, Reply>
+    priv hello: u64
+}
+
+pub fn Native.new() -> Native {
+    Native {
+        capabilities: "{}", version: "", up: false, orders: [], news: [], greeted: false, params: "", child: 0, alive: false, since: 0, failures: 0,
+        retry_at: .None, farewell: .Staying, questions: 0, waiting: [], replies: [], hello: 0,
+    }
+}
+
+/// Starts the child, which gets these parameters of `initialize`.
+pub fn Native.start(mut n: Native, params: str, now: u64) {
+    n.params = "$params"
+    n.child += 1
+    n.alive = true
+    n.since = now
+    n.retry_at = .None
+    n.orders.push(.Start { child: n.child })
+    n.hello = n.put("initialize", params, NEVER)
+}
+
+/// A time that does not come.
+pub const NEVER: u64 = 1 << 62
+
+pub fn Native.tell(mut n: Native, method: str, params: str) {
+    if n.up { n.send(notice(method, params)) }
+}
+
+priv fn Native.send(mut n: Native, text: str) { n.orders.push(.Tell { child: n.child, text: "$text" }) }
+
+/// Asks a question. `reply` has the answer to it, by the number this gives.
+pub fn Native.ask(mut n: Native, method: str, params: str, until: u64) -> u64 {
+    if n.up { return n.put(method, params, until) }
+    n.questions += 1
+    n.replies.insert(n.questions, .None)
+    n.questions
+}
+
+/// The same, with the usual patience.
+pub fn Native.ask_soon(mut n: Native, method: str, params: str, now: u64) -> u64 { n.ask(method, params, now + ANSWER) }
+
+priv fn Native.put(mut n: Native, method: str, params: str, until: u64) -> u64 {
+    n.questions += 1
+    n.waiting.insert(n.questions, until)
+    n.send(question("\"proxy-${n.questions}\"", method, params))
+    n.questions
+}
+
+/// The answer to a question, once.
+pub fn Native.reply(mut n: Native, question: u64) -> Option<Reply> { n.replies.remove(question) }
+
+/// Nobody waits for an answer any more, and the child hears so.
+pub fn Native.cancel(mut n: Native, question: u64) {
+    if n.waiting.remove(question) is .Some(_) { n.send(notice("$/cancelRequest", "{\"id\":\"proxy-$question\"}")) }
+    let _ = n.replies.remove(question)
+}
+
+/// Nobody waits for an answer any more.
+pub fn Native.ignore(mut n: Native, question: u64) {
+    let _ = n.waiting.remove(question)
+    let _ = n.replies.remove(question)
+}
+
+/// Whether a message is from the child that runs now, and no answer. An answer is kept for whoever asked.
+pub fn Native.take(mut n: Native, child: u64, message: Message, now: u64) -> bool {
+    if child != n.child || !n.alive { return false }
+    if !message.method.is_empty() { return true }
+    let .Some(id) = number_of(message.id) else { return false }
+    if n.waiting.remove(id) is .None { return false }
+    let reply: Reply = if message.error.is_empty() { .Result { json: message.result.clone() } } else { .Error { json: message.error.clone() } }
+    if id != n.hello { n.replies.insert(id, reply) } else if n.farewell is .Staying { n.greet(reply, now) }
+    false
+}
+
+/// The number in `"proxy-12"`.
+priv fn number_of(id: str) -> Option<u64> {
+    if !id.starts_with("\"proxy-") { return .None }
+    (try std.text.parse_u64(id[7..id.len() - 1])).ok()
+}
+
+priv fn Native.greet(mut n: Native, reply: Reply, now: u64) {
+    n.greeted = true
+    let .Result { json } = reply else { return }
+    let doc = read_json(json)
+    n.capabilities = json_raw_at(doc.root(), ["capabilities"])
+    if n.capabilities.is_empty() { n.capabilities = "{}" }
+    n.version = json_str(doc.root(), ["serverInfo", "version"])
+    n.since = now
+    n.send(notice("initialized", "{}"))
+    n.up = true
+    n.news.push(.Ready)
+}
+
+/// Whether it said that it can do something.
+pub fn Native.can(n: Native, keys: [str]) -> bool {
+    let doc = read_json(n.capabilities)
+    json_truthy(doc.root(), keys)
+}
+
+/// The child has ended, or could not be started, which is `hopeless` when it cannot be another time either. `said` is
+/// the end of what it wrote to its error output.
+pub fn Native.gone(mut n: Native, child: u64, reason: str, said: str, hopeless: bool, now: u64) {
+    if child != n.child || !n.alive { return }
+    n.alive = false
+    n.up = false
+    n.greeted = true
+    for id in n.waiting.keys() {
+        if id != n.hello { n.replies.insert(id, .None) }
+    }
+    n.waiting = []
+    if !(n.farewell is .Staying) {
+        n.farewell = .Gone
+        return
+    }
+    if now - n.since > WELL { n.failures = 0 }
+    let retrying = !hopeless && n.failures < RESTARTS
+    n.failures += 1
+    if retrying { n.retry_at = .Some(now + (250 << n.failures)) }
+    let lines = std.text.trim(said).split("\n")
+    let why = std.text.join(lines[std.num.max(lines.len(), 3) - 3..].to_vec(), " ")
+    n.news.push(.Down { reason: if why.is_empty() { "$reason" } else { "$reason: $why" }, retrying })
+}
+
+/// Lets the child go, within a second or so.
+pub fn Native.stop(mut n: Native, now: u64) {
+    if !(n.farewell is .Staying) { return }
+    n.retry_at = .None
+    if !n.alive {
+        n.farewell = .Gone
+    } else if n.up {
+        n.hello = n.put("shutdown", "null", NEVER)
+        n.farewell = .Asked { until: now + GOODBYE }
+    } else {
+        n.kill()
+    }
+}
+
+// Busy with a large project, it hears nothing, and would go on without anybody to report to.
+priv fn Native.kill(mut n: Native) {
+    n.orders.push(.Kill { child: n.child })
+    n.farewell = .Killed
+}
+
+/// Whether no child is left after `stop`.
+pub fn Native.is_stopped(n: Native) -> bool { n.farewell is .Gone }
+
+/// When `tick` has something to do.
+pub fn Native.next_at(n: Native) -> Option<u64> {
+    let next = n.retry_at ?? NEVER
+    if n.farewell is .Asked { until } | .Leaving { until } { next = std.num.min(next, until) }
+    for until in n.waiting.values_view() { next = std.num.min(next, until) }
+    if next == NEVER { .None } else { .Some(next) }
+}
+
+/// Does what is due.
+pub fn Native.tick(mut n: Native, now: u64) {
+    for id in n.waiting.keys() {
+        if (n.waiting.get_cloned(id) ?? NEVER) <= now {
+            let _ = n.waiting.remove(id)
+            n.replies.insert(id, .None)
+        }
+    }
+    if n.retry_at is .Some(at) && at <= now {
+        let params = n.params.clone()
+        n.start(params, now)
+    }
+    if n.farewell is .Asked { until } && (until <= now || !n.waiting.contains(n.hello)) {
+        n.send(notice("exit", ""))
+        n.farewell = .Leaving { until: now + LEAVE }
+    }
+    if n.farewell is .Leaving { until } && until <= now { n.kill() }
+}

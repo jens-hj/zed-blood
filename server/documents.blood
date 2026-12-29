@@ -1,0 +1,217 @@
+/// What the editor tells us without waiting for an answer: about documents, files, folders and settings.
+namespace server
+
+/// How long to collect edits before the toolchain hears of them. It takes whole documents.
+const SEND_DELAY: u64 = 120
+
+/// A file the editor shows.
+pub struct Document {
+    pub path: str
+    pub uri: str
+    /// As JSON.
+    pub version: str
+    pub text: str
+    /// What the toolchain has, and when to send what it has not.
+    pub sent: str
+    pub due: Option<u64> = .None
+    /// What a fix has written, until the editor shows it.
+    pub fixed: Option<str> = .None
+    pub opened: u64
+}
+
+pub fn Core.doc_at(core: Core, path: str) -> Option<u64> { core.docs.find_index { d => d.path == path } }
+
+/// How the editor calls a file.
+pub fn Core.uri_for(core: Core, path: str) -> str { if core.doc_at(path) is .Some(i) { core.docs[i].uri.clone() } else { uri_of(path) } }
+
+/// Sends edits the toolchain has not seen.
+pub fn Core.flush(mut core: Core, i: u64) {
+    core.docs[i].due = .None
+    if core.docs[i].sent == core.docs[i].text { return }
+    core.docs[i].sent = core.docs[i].text.clone()
+    let doc = core.docs[i]
+    let params = "{\"textDocument\":{\"uri\":${json_text(doc.uri)},\"version\":${doc.version}},\"contentChanges\":[{\"text\":${json_text(doc.text)}}]}"
+    core.native.tell("textDocument/didChange", params)
+}
+
+/// Lints a file that is as it was saved, soon or, after a save, first.
+pub fn Core.lint(mut core: Core, path: str, urgent: bool) needs { std.sys.Fs } {
+    if !core.settings.lint { return }
+    if core.checkouts.known(path) is .Some(i) && core.checkouts.all[i].ws.file_at(path) is .Some(slot) && core.checkouts.all[i].ws.files[slot].manifest is .Some(_) { return }
+    core.linter.want(path, urgent, core.now)
+}
+
+/// Takes a notification of the editor. The toolchain hears of most of them too.
+pub fn Core.note(mut core: Core, method: str, params: str) needs { std.sys.Fs } {
+    let doc = read_json(params)
+    let root = doc.root()
+    match method {
+        "exit" => return core.leave(0)
+        "initialized" => {
+            core.watch()
+            return core.check_path()
+        }
+        "$$/cancelRequest" => return core.cancel(json_raw_at(root, ["id"]))
+        "$$/setTrace" => return
+        "textDocument/didChange" => return core.edited(root)
+        "workspace/didChangeConfiguration" => core.configure(.None, .Some(if root.get("settings") is .Some(s) { own_settings(s) } else { "" }))
+        "textDocument/didOpen" => core.opened(root)
+        "textDocument/didSave" => core.saved(root)
+        "textDocument/didClose" => core.closed(root)
+        "workspace/didChangeWatchedFiles" => core.changed_on_disk(root)
+        "workspace/didChangeWorkspaceFolders" => {
+            for path in uris_in(root, ["event", "removed"], "uri") { core.checkouts.remove_folder(path) }
+            for path in uris_in(root, ["event", "added"], "uri") { core.checkouts.add_folder(path) }
+        }
+        _ => {}
+    }
+    core.native.tell(method, params)
+}
+
+/// The paths of the URIs under `key` in the objects of a list.
+pub fn uris_in(root: std.json.DocNode, keys: [str], key: str) -> Vec<str> {
+    json_at(root, keys, []) { list =>
+        let out: Vec<str> = []
+        let elems = list.elems()
+        while elems.next(list) is .Some(x) { out.push(path_of(json_str(x, [key.clone()]))) }
+        out
+    }
+}
+
+/// The path of the document that a message is about. Says so when it names none.
+priv fn Core.named(mut core: Core, method: str, root: std.json.DocNode) -> Option<str> {
+    let uri = json_str(root, ["textDocument", "uri"])
+    if !uri.is_empty() { return .Some(path_of(uri)) }
+    core.log(1, "$method failed: it names no document")
+    .None
+}
+
+priv fn Core.opened(mut core: Core, root: std.json.DocNode) needs { std.sys.Fs } {
+    let .Some(path) = core.named("textDocument/didOpen", root) else { return }
+    let text = json_str(root, ["textDocument", "text"])
+    let version = json_raw_at(root, ["textDocument", "version"])
+    let doc = Document {
+        path: path.clone(), uri: json_str(root, ["textDocument", "uri"]), version: if version.is_empty() { "0" } else { version }, sent: text.clone(),
+        text: text.clone(), opened: core.now,
+    }
+    if core.doc_at(path) is .Some(i) {
+        // Opened twice, maybe with another text.
+        core.linter.forget(path)
+        core.diagnostics.drop(path, .Lint)
+        core.docs[i] = doc
+    } else {
+        core.docs.push(doc)
+    }
+    core.checkouts.open(path, text)
+    core.lint(path, false)
+}
+
+priv fn Core.edited(mut core: Core, root: std.json.DocNode) needs { std.sys.Fs } {
+    let .Some(path) = core.named("textDocument/didChange", root) else { return }
+    let .Some(i) = core.doc_at(path) else { return }
+    if root.get("contentChanges") is .Some(changes) {
+        let elems = changes.elems()
+        while elems.next(changes) is .Some(c) {
+            let old = std.mem.take(mut core.docs[i].text)
+            let s: u64 = 0
+            let e = old.len()
+            if c.get("range") is .Some(at) && at.is_object() {
+                let range = read_range(at)
+                let table = Lines.new(old)
+                s = table.offset(old, range.start)
+                e = std.num.max(s, table.offset(old, range.end))
+            }
+            let edit = Edit { s, e, text: json_str(c, ["text"]) }
+            core.diagnostics.edited(path, edit)
+            core.linter.edited(path, edit)
+            core.docs[i].text = "${old[..s]}${edit.text}${old[e..]}"
+        }
+    }
+    let version = json_raw_at(root, ["textDocument", "version"])
+    if !version.is_empty() { core.docs[i].version = version }
+    core.docs[i].due = .Some(core.now + SEND_DELAY)
+    let text = core.docs[i].text.clone()
+    if core.docs[i].fixed == .Some(text.clone()) { core.relint(i) }
+    let at = core.checkouts.of(path)
+    core.checkouts.all[at].ws.set(path, text, true, .None)
+}
+
+/// After a fix, once the editor shows it.
+pub fn Core.relint(mut core: Core, i: u64) needs { std.sys.Fs } {
+    core.docs[i].fixed = .None
+    let path = core.docs[i].path.clone()
+    core.lint(path, true)
+}
+
+priv fn Core.saved(mut core: Core, root: std.json.DocNode) needs { std.sys.Fs } {
+    let .Some(path) = core.named("textDocument/didSave", root) else { return }
+    if core.doc_at(path) is .Some(i) { core.flush(i) }
+    if is_manifest(path) { core.checkouts.change([path.clone()]) }
+    core.lint(path, true)
+}
+
+priv fn Core.closed(mut core: Core, root: std.json.DocNode) needs { std.sys.Fs } {
+    let .Some(path) = core.named("textDocument/didClose", root) else { return }
+    if core.doc_at(path) is .Some(i) {
+        core.flush(i)
+        core.docs.retain { d => d.path != path }
+    }
+    core.linter.forget(path)
+    core.diagnostics.drop(path, .Lint)
+    core.checkouts.close(path)
+}
+
+/// Another program wrote or removed files.
+priv fn Core.changed_on_disk(mut core: Core, root: std.json.DocNode) needs { std.sys.Fs } {
+    let .Some(changes) = root.get("changes") else { return }
+    let manifests: Vec<str> = []
+    let others: Vec<str> = []
+    let elems = changes.elems()
+    while elems.next(changes) is .Some(c) {
+        let path = path_of(json_str(c, ["uri"]))
+        if !path.ends_with(".blood") { continue }
+        let open = core.doc_at(path) is .Some(_)
+        // 3 is a file that went.
+        if json_raw_at(c, ["type"]) == "3" { core.diagnostics.drop(path, if open { .Lint } else { .Both }) }
+        if is_manifest(path) { manifests.push(path.clone()) }
+        if !open { others.push(path) }
+    }
+    if !manifests.is_empty() { core.checkouts.change(manifests) }
+    core.checkouts.touch(others)
+}
+
+/// Computes the settings anew, so that one taken away leaves nothing behind, and acts on what changed.
+pub fn Core.configure(mut core: Core, initial: Option<str>, latest: Option<str>) needs { std.sys.Fs } {
+    let old = core.settings
+    if initial is .Some(text) { core.sources.initial = text.clone() }
+    if latest is .Some(text) { core.sources.latest = text.clone() }
+    core.settings = settings_from([core.sources.initial.clone(), core.sources.latest.clone()])
+    if old.lint && !core.settings.lint {
+        core.linter.clear()
+        core.diagnostics.clear(.Lint)
+    } else if !old.lint && core.settings.lint {
+        for path in [d.path.clone() for d in core.docs] { core.lint(path, false) }
+    }
+    if old.types != core.settings.types || old.arguments != core.settings.arguments { core.refresh_hints() }
+}
+
+/// Asks to hear of files that change on disk.
+priv fn Core.watch(mut core: Core) {
+    if !core.client.watches { return }
+    let watchers = "{\"watchers\":[{\"globPattern\":\"**/*.blood\"}]}"
+    core.tell_editor("client/registerCapability", "{\"registrations\":[{\"id\":\"blood-files\",\"method\":\"workspace/didChangeWatchedFiles\",\"registerOptions\":$watchers}]}")
+}
+
+/// Tasks run in the user's shell, which may not find the `blood` in use here. Says so once, not on every start.
+priv fn Core.check_path(mut core: Core) needs { std.sys.Fs } {
+    let blood = core.setup.blood.clone()
+    if !std.path.is_abs_in(std.path.host_flavor(), blood) || !(std.sys.Fs.exists(blood) ?? false) { return }
+    let name = "${std.path.file_name_view(blood) ?? ""}"
+    for dir in core.setup.path {
+        if !dir.is_empty() && (std.sys.Fs.exists(std.path.join(dir, name)) ?? false) { return }
+    }
+    if core.setup.told.is_empty() || (std.sys.Fs.exists(core.setup.told) ?? false) { return }
+    // An empty directory, for a new file would keep everyone waiting until it is on the disk.
+    std.sys.Fs.create_dir(core.setup.told) catch { std.sys.IoError { .. } => return }
+    core.show(2, "Running, testing and building from Zed needs `blood` on your PATH. Add ${dir_of(blood)} to it.")
+}

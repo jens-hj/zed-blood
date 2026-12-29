@@ -51,24 +51,17 @@ pub fn find(
     id: &LanguageServerId,
     downloaded: &mut Downloaded,
 ) -> Result<String> {
-    let get = |name: &str| {
-        environment
-            .iter()
-            .find(|(key, value)| key == name && !value.is_empty())
-            .map(|(_, value)| value.as_str())
-    };
-    let home = get("HOME").or_else(|| get("USERPROFILE"));
     let configured = settings.and_then(|s| s.get("toolchain")?.as_str());
     if let Some(path) = configured {
-        return Ok(match (path.strip_prefix("~/"), home) {
-            (Some(rest), Some(home)) => format!("{home}/{rest}"),
-            _ => path.into(),
-        });
+        return Ok(expand(path, environment));
     }
     let installed = worktree
         .which("blood")
-        .or_else(|| worktree.which(&format!("{}/bin/blood", get("BLOOD_HOME")?)))
-        .or_else(|| worktree.which(&format!("{}/.blood/bin/blood", home?)));
+        .or_else(|| {
+            let own = variable(environment, "BLOOD_HOME")?;
+            worktree.which(&format!("{own}/bin/blood"))
+        })
+        .or_else(|| worktree.which(&format!("{}/.blood/bin/blood", home(environment)?)));
     if let Some(path) = installed {
         return Ok(path);
     }
@@ -88,6 +81,24 @@ pub fn find(
         .map_err(|e| format!("`blood` is not installed, and downloading it failed: {e}"))?;
     *downloaded = Some((pin, path.clone()));
     Ok(path)
+}
+
+/// The value of an environment variable, unless it is empty.
+fn variable<'a>(environment: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    let (_, value) = environment.iter().find(|(key, _)| key == name)?;
+    (!value.is_empty()).then_some(value)
+}
+
+fn home(environment: &[(String, String)]) -> Option<&str> {
+    variable(environment, "HOME").or_else(|| variable(environment, "USERPROFILE"))
+}
+
+/// A path from the settings, where `~/` is the user's directory.
+pub fn expand(path: &str, environment: &[(String, String)]) -> String {
+    match (path.strip_prefix("~/"), home(environment)) {
+        (Some(rest), Some(home)) => format!("{home}/{rest}"),
+        _ => path.into(),
+    }
 }
 
 /// The version a project's manifest asks for with `toolchain: "0.0.26"`. Only the opened folder's own manifests
@@ -252,6 +263,15 @@ mod tests {
             assert_eq!(Version::parse(text), None, "{text}");
         }
         assert_eq!(Version([0, 0, 26]).to_string(), "0.0.26");
+    }
+
+    #[test]
+    fn finds_the_users_directory() {
+        let with = |name: &str, value: &str| vec![(name.to_string(), value.to_string())];
+        assert_eq!(expand("~/b", &with("HOME", "/h")), "/h/b");
+        assert_eq!(expand("~/b", &with("USERPROFILE", "C:/u")), "C:/u/b");
+        assert_eq!(expand("~/b", &with("HOME", "")), "~/b");
+        assert_eq!(expand("/a/~/b", &with("HOME", "/h")), "/a/~/b");
     }
 
     #[test]

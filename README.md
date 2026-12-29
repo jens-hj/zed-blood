@@ -32,7 +32,7 @@ nix run github:jens-hj/zed-blood      # or `nix run .` in a clone
 
 | For | You need |
 | --- | --- |
-| Editing | Nothing. Zed's own Node runs the language server. Without a `blood` on your machine, the extension downloads one. |
+| Editing | Nothing. The extension downloads its language server once, and a `blood` when there is none on your machine. |
 | Tasks and run buttons | `blood` on the `PATH` of your login shell |
 | Running, testing, building | Clang 16 or newer, and `lld` |
 | Debugging | GDB on Linux. It shows locals and struct fields. macOS uses LLDB, which can step and show the stack but not Blood values. |
@@ -63,6 +63,8 @@ All of them are optional. These are the defaults, except for `toolchain`:
 - `toolchain`: the `blood` program to use.
 - `download`: whether to fetch a toolchain when there is none.
 - `extras`: set it to `false` to run the toolchain's own `blood lsp` alone.
+- `memory`: how many MB the language server may use, instead of 1536.
+- `server`: another program to use as the language server, such as one you built.
 
 Zed itself shows inlay hints and formats on save only when you ask for it:
 
@@ -83,28 +85,33 @@ Use `toolchain`, not Zed's `lsp.blood.binary.path`. Zed runs the latter by itsel
 
 Names, completion, references and renames stay inside one program. The server finds it as the compiler does: a `workspace.blood` with its members, or the nearest `package.blood`, also when it lies above the folder you opened. A file without either is a program of its own.
 
-When you open a folder, the server reads the programs in it, and the status bar shows how far it is. Until it is done, completion can lack names. References, renames and call hierarchy wait up to 10 seconds for it. It may use 1 GB of memory. A program that needs more is read as far as that goes, and a message says so. References can then miss uses, and only locals can be renamed. To give it more, set:
-
-```json
-{ "lsp": { "blood": { "binary": { "env": { "NODE_OPTIONS": "--max-old-space-size=2048" } } } } }
-```
+When you open a folder, the server reads the programs in it, and the status bar shows how far it is. Until it is done, completion can lack names. References, renames and call hierarchy wait up to 10 seconds for it. It may use 1.5 GB of memory. A program that needs more is read as far as that goes, and a message says so. References can then miss uses, and only locals can be renamed. To give it more, set `memory`.
 
 | Path | Holds |
 | --- | --- |
 | `grammar/` | The Tree-sitter grammar, from [anomalyco/tree-sitter-blood](https://github.com/anomalyco/tree-sitter-blood) with tagged strings added |
 | `languages/blood/` | Queries, tasks and editor settings |
-| `server/` | The language server: plain JavaScript without dependencies |
-| `src/` | The extension itself: finds the toolchain, starts the server, sets up debugging |
+| `server/` | The language server, written in Blood |
+| `src/` | The extension itself: finds the toolchain and the server, starts them, sets up debugging |
 
 ## Development
 
-`nix develop` gives you Rust, Node and Tree-sitter.
+`nix develop` gives you Rust, Blood, Node and Tree-sitter.
 
 ```sh
+cd server && blood check && blood lint && blood test
 node --test 'server/test/*.test.mjs'
 cargo test
 cd grammar && tree-sitter test
 ```
+
+To try a change to the server, build it with `blood build server.main -o blood-server` in `server/`, or with `nix build .#server`, and name the program in the setting `server`.
+
+The extension runs only a server whose hash it knows. To release a new one:
+
+1. Push a tag `server-v<version>`. A workflow builds the programs, makes a release of them and prints their hashes.
+2. Put the version and the hashes into `src/server.rs`.
+3. Publish the extension.
 
 The tests put a stand-in in the place of `blood`. To compare it with a real toolchain, which is worth doing for each new release of Blood, name one. Without it these tests are skipped:
 

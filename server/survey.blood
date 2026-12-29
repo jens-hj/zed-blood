@@ -1,0 +1,273 @@
+/// Which files make up one program, found the way the compiler finds them.
+namespace server
+
+/// How far below an opened folder to look for programs: levels, and directories in all.
+const DEEP: u64 = 3
+const MANY: u64 = 2000
+
+/// What holds a program together.
+@derive(Copy, Eq, Show)
+pub enum RootKind {
+    Workspace
+    Package
+    /// A file without a manifest is a program of its own.
+    Loose
+}
+
+/// The directory whose files share one table of names.
+@derive(Eq, Show)
+pub struct Root {
+    pub dir: str
+    pub kind: RootKind
+}
+
+/// Answers which program a file is in, and remembers the manifests it saw on the way.
+pub struct Roots {
+    priv by_dir: Map<str, Root>
+    /// The text of each manifest looked for, if there is one.
+    priv texts: Map<str, Option<str>>
+}
+
+pub fn Roots.new() -> Roots { Roots { by_dir: [], texts: [] } }
+
+pub fn is_manifest(path: str) -> bool {
+    let name = std.path.file_name_view(path) ?? ""
+    name == "package.blood" || name == "workspace.blood"
+}
+
+/// The text of a file, or nothing when there is none.
+pub fn disk_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    let bytes = (try std.sys.Fs.read(path)).ok()?
+    .Some(std.bytes.Bytes.into_str_lossy(std.bytes.Bytes.from_vec(move bytes)))
+}
+
+priv fn Roots.text(mut roots: Roots, path: str) -> Option<str> needs { std.sys.Fs } {
+    if roots.texts.get_cloned_str(path) is .Some(known) { return known }
+    let text = disk_text(path)
+    roots.texts.insert("$path", text.clone())
+    text
+}
+
+/// The program of a file, as `pkg_root_above` in the compiler finds it.
+pub fn Roots.of(mut roots: Roots, path: str) -> Root needs { std.sys.Fs } {
+    let home = dir_of(path)
+    if roots.by_dir.get_cloned_str(home) is .Some(known) { return known }
+    let found = roots.climb(home)
+    roots.by_dir.insert(home, found.clone())
+    found
+}
+
+priv fn Roots.climb(mut roots: Roots, home: str) -> Root needs { std.sys.Fs } {
+    let package = ""
+    let dir = "$home"
+    loop {
+        if roots.text(std.path.join(dir, "workspace.blood")) is .Some(text) && parse(move text).manifest is .Some(m) && m.kind is .Workspace {
+            let ours = package.is_empty() || covers(m.members, std.path.relative(dir, package))
+            return if ours { Root { dir, kind: .Workspace } } else { Root { dir: package, kind: .Package } }
+        }
+        if package.is_empty() && roots.text(std.path.join(dir, "package.blood")) is .Some(_) { package = dir.clone() }
+        let up = dir_of(dir)
+        if up == dir || up.is_empty() { break }
+        dir = up
+    }
+    if package.is_empty() { Root { dir: "$home", kind: .Loose } } else { Root { dir: package, kind: .Package } }
+}
+
+/// The directory of the program that a file is in, looked up anew.
+pub fn root_of(path: str) -> str needs { std.sys.Fs } {
+    let roots = Roots.new()
+    roots.of(path).dir
+}
+
+/// Forgets what was said about these manifests, and what followed from it.
+pub fn Roots.forget(mut roots: Roots, manifests: [str]) {
+    let dirs = [dir_of(m) for m in manifests]
+    for m in manifests { let _ = roots.texts.remove(m) }
+    roots.by_dir.retain { dir, _ => !dirs.any({ d => is_under(dir, d) }) }
+}
+
+/// Whether a path is a directory or below it.
+pub fn is_under(path: str, dir: str) -> bool {
+    path == dir || (path.starts_with(dir) && (dir.ends_with("/") || (path.len() > dir.len() && path.byte(dir.len()) == '/')))
+}
+
+/// A line of a workspace's `members`: a directory, or with `*` those one level below it, with `**` all of them.
+priv struct MemberPath {
+    base: str
+    /// How many levels, up to 2 for all of them.
+    stars: u64
+}
+
+priv fn read_member(line: str) -> MemberPath {
+    let slash = std.bytes.rfind_byte(line, '/')
+    let last: view str = if slash is .Some(i) { line[i + 1..] } else { line[0..] }
+    let stars: u64 = if last == "*" { 1 } else if last == "**" { 2 } else { 0 }
+    let parent = if stars == 0 { "$line" } else if slash is .Some(i) { line[..i].clone() } else { "." }
+    MemberPath { base: std.path.normalize(parent), stars }
+}
+
+priv fn is_shown(name: str) -> bool { !name.is_empty() && !name.starts_with(".") }
+
+/// Whether a workspace's `members` name the directory `rel` below it.
+pub fn covers(members: [str], rel: str) -> bool {
+    for line in members {
+        let MemberPath { base, stars } = read_member(line)
+        if stars == 0 {
+            if base == rel { return true }
+            continue
+        }
+        let rest = if base == "." { "$rel" } else if rel.starts_with("$base/") { rel[base.len() + 1..].clone() } else { "" }
+        let parts = rest.split("/")
+        if parts.all({ part => is_shown(part) }) && (stars == 2 || parts.len() == 1) { return true }
+    }
+    false
+}
+
+/// What a directory holds and shows, or nothing when it cannot be read.
+priv fn shown_in(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } {
+    let all = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => [] }
+    all.retain { e => is_shown(e.name) }
+    all
+}
+
+priv fn holds_file(entries: [std.sys.DirEntry], name: str) -> bool { entries.any({ e => e.kind is .File && e.name == name }) }
+
+/// The directories a workspace's `members` name.
+priv fn members_of(root: str, members: [str]) -> Set<str> needs { std.sys.Fs } {
+    let out: Set<str> = Set.new()
+    for line in members {
+        let MemberPath { base, stars } = read_member(line)
+        let top = std.path.normalize(std.path.join(root, base))
+        if !is_under(top, root) { continue }
+        if stars == 0 {
+            let _ = out.insert(top)
+            continue
+        }
+        let queue: Vec<str> = [top.clone()]
+        let next: u64 = 0
+        while next < queue.len() {
+            let dir = queue[next].clone()
+            next += 1
+            let entries = shown_in(dir)
+            if dir != top && holds_file(entries, "package.blood") { let _ = out.insert(dir.clone()) }
+            if dir != top && stars < 2 { continue }
+            for e in entries {
+                if e.kind is .Dir { queue.push(std.path.join(dir, e.name)) }
+            }
+        }
+    }
+    out
+}
+
+/// The `.blood` files below a directory, as the compiler looks for them: nothing hidden, no links, and nothing of
+/// another package or workspace further down.
+priv fn add_sources(start: str, mut out: Set<str>) needs { std.sys.Fs } {
+    let queue: Vec<str> = ["$start"]
+    let next: u64 = 0
+    while next < queue.len() {
+        let dir = queue[next].clone()
+        next += 1
+        let entries = shown_in(dir)
+        if dir != start && is_foreign(dir, entries) { continue }
+        for e in entries {
+            if e.kind is .Dir {
+                queue.push(std.path.join(dir, e.name))
+            } else if e.kind is .File && e.name.ends_with(".blood") {
+                let _ = out.insert(std.path.join(dir, e.name))
+            }
+        }
+    }
+}
+
+priv fn is_foreign(dir: str, entries: [std.sys.DirEntry]) -> bool needs { std.sys.Fs } {
+    if holds_file(entries, "package.blood") { return true }
+    if !holds_file(entries, "workspace.blood") { return false }
+    disk_manifest(std.path.join(dir, "workspace.blood")) is .Some(m) && m.kind is .Workspace
+}
+
+priv fn disk_manifest(path: str) -> Option<Manifest> needs { std.sys.Fs } { parse(disk_text(path)?).manifest }
+
+/// What the manifests of a program say. What counts is what was saved.
+@derive(Default)
+pub struct Survey {
+    /// Its packages by directory, and where each keeps its code.
+    pub packages: Map<str, Manifest> = []
+    pub code: Map<str, str> = []
+    /// The toolchain its root asks for.
+    pub toolchain: str = ""
+    pub paths: Set<str> = []
+}
+
+/// Finds the packages of a program and their files.
+pub fn survey(root: Root) -> Survey needs { std.sys.Fs } {
+    let out = Survey {}
+    let name = match root.kind {
+        .Workspace => "workspace.blood"
+        .Package => "package.blood"
+        .Loose => return out
+    }
+    let top = std.path.join(root.dir, name)
+    let loaded: Set<str> = Set.new()
+    if disk_manifest(top) is .Some(m) {
+        out.toolchain = m.toolchain.clone()
+        if root.kind is .Workspace { loaded = members_of(root.dir, m.members) }
+    }
+    if root.kind is .Package { let _ = loaded.insert(root.dir.clone()) }
+    let _ = out.paths.insert(top)
+    // The package at the root of a workspace has a say even when it is no member, but no code.
+    let dirs = loaded.items()
+    if !loaded.contains(root.dir) { dirs.push(root.dir.clone()) }
+    for dir in move dirs {
+        let path = std.path.join(dir, "package.blood")
+        let .Some(text) = disk_text(path) else { continue }
+        let own = parse(move text).manifest ?? Manifest { kind: .Package }
+        let _ = out.paths.insert(path)
+        if loaded.contains(dir) {
+            let code = std.path.normalize(std.path.join(dir, own.src))
+            add_sources(code, mut out.paths)
+            out.code.insert(dir.clone(), code)
+        }
+        out.packages.insert(dir, move own)
+    }
+    out
+}
+
+/// The directories below a folder that hold a manifest, a few levels down, and not where builds go.
+pub fn programs_below(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let level: Vec<str> = ["$folder"]
+    let seen: u64 = 0
+    for _ in 0..DEEP + 1 {
+        let next: Vec<str> = []
+        for dir in level {
+            if seen == MANY { return out }
+            seen += 1
+            let entries = shown_in(dir)
+            if entries.any({ e => e.kind is .File && is_manifest(e.name) }) { out.push(dir.clone()) }
+            for e in entries {
+                let built = match e.name {
+                    "node_modules" | "target" | "dist" | "build" | "zig-out" => true
+                    _ => false
+                }
+                if e.kind is .Dir && !built { next.push(std.path.join(dir, e.name)) }
+            }
+        }
+        level = next
+    }
+    out
+}
+
+/// Where a toolchain keeps its lists of signatures, honoring a version the project pins. `home` is where Blood keeps
+/// its toolchains.
+pub fn skill_dir(blood: str, home: str, pinned: str) -> Option<str> needs { std.sys.Fs } {
+    let real = std.sys.Fs.resolve(blood) catch { std.sys.IoError { .. } => "$blood" }
+    let place = dir_of(real)
+    let dirs: Vec<str> = []
+    if !pinned.is_empty() { dirs.push(std.path.join(dir_of(place), if pinned.starts_with("v") { "$pinned" } else { "v$pinned" })) }
+    dirs.append_move([place, dir_of(place), std.path.join(home, "default")])
+    for dir in dirs {
+        let skill = std.path.join(dir, "share/skill")
+        if std.sys.Fs.exists(std.path.join(skill, "std.sig")) ?? false { return .Some(skill) }
+    }
+    .None
+}

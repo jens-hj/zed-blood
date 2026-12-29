@@ -12,6 +12,13 @@ import { here } from './helpers.mjs'
 
 export const stub = path.join(here, 'fixture/blood')
 
+/** `BLOOD_SERVER` names a built server to test instead of the one in JavaScript, which `node` gives arguments for. */
+function command(node) {
+  const program = process.env.BLOOD_SERVER
+  if (!program) return [process.execPath, [...node, path.join(here, '../main.mjs')]]
+  return [program, node.flatMap(a => (a.startsWith('--max-old-space-size=') ? ['--memory', a.split('=')[1]] : []))]
+}
+
 const cleanup = []
 export const later = f => cleanup.push(f)
 afterEach(async () => {
@@ -40,7 +47,8 @@ export async function open(files, { blood = stub, options = {}, onPath = true, s
   show ??= Object.keys(files).slice(0, 1)
   const dir = place(files)
   const log = path.join(place({ log: '' }), 'log')
-  const child = spawn(process.execPath, [...node, path.join(here, '../main.mjs'), '--blood', blood], {
+  const [program, args] = command(node)
+  const child = spawn(program, [...args, '--blood', blood], {
     stdio: ['pipe', 'pipe', 'inherit'],
     env: {
       ...process.env, BLOOD_LOG: log, ...(blood === stub ? { BLOOD_HOME: path.join(here, 'fixture') } : {}),

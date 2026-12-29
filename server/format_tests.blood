@@ -1,0 +1,104 @@
+namespace server
+
+/// Formats with spaces, and once more to see that nothing changes any further.
+priv fn check_spaces(before: str, after: str) {
+    assert format(before, 4, false) == .Some("$after")
+    assert format(after, 4, false) == .Some("$after")
+}
+
+/// Formats with tabs, and back.
+priv fn check_tabs(before: str, after: str) {
+    let spaces = format(before, 4, false)
+    assert format(before, 4, true) == .Some("$after")
+    assert format(after, 4, true) == .Some("$after")
+    assert format(after, 4, false) == spaces
+    assert format(spaces ?? "", 4, true) == .Some("$after")
+}
+
+test "format: indents by bracket depth" {
+    check_spaces("fn f() {\nif a {\n      b()\n }\n}\n", "fn f() {\n    if a {\n        b()\n    }\n}\n")
+}
+
+test "format: drops trailing space and extra blank lines, and ends with a line break" {
+    check_spaces("\n\nfn f() {}  \n\n\n\n\nfn g() {}", "fn f() {}\n\n\nfn g() {}\n")
+}
+
+test "format: turns tabs into spaces" {
+    check_spaces("fn f() {\n\ta()\n\t\t.b()\n}\n", "fn f() {\n    a()\n        .b()\n}\n")
+}
+
+test "format: keeps text inside strings" {
+    check_spaces(
+        "fn f() {\nlet a = \"\"\"\n  x   \n      y\n  \"\"\"\nlet b = \"one\n   two  \n\"\n}\n",
+        "fn f() {\n    let a = \"\"\"\n  x   \n      y\n  \"\"\"\n    let b = \"one\n   two  \n\"\n}\n",
+    )
+}
+
+test "format: moves lines that go on with their statement" {
+    check_spaces("fn f() {\nlet a = b\n    .c()\n    + d\n}\n", "fn f() {\n    let a = b\n        .c()\n        + d\n}\n")
+}
+
+test "format: a body after a wrapped header" {
+    check_spaces(
+        "fn f(\n    a: u64,\n) -> u64\n    needs { S } {\n  a\n}\n",
+        "fn f(\n    a: u64,\n) -> u64\n    needs { S } {\n    a\n}\n",
+    )
+}
+
+test "format: closures passed to calls" {
+    check_spaces(
+        "fn f() {\n    v.row(\"a\", Box {\n    w: 1,\n    }) { mut v =>\n    v.text(\"b\")\n    }\n}\n",
+        "fn f() {\n    v.row(\"a\", Box {\n        w: 1,\n    }) { mut v =>\n        v.text(\"b\")\n    }\n}\n",
+    )
+}
+
+test "format: match arms that start with a dot" {
+    check_spaces(
+        "fn f() {\n    match s {\n    .Open => 1\n    .Paid(at) => {\n    at\n    }\n    }\n}\n",
+        "fn f() {\n    match s {\n        .Open => 1\n        .Paid(at) => {\n            at\n        }\n    }\n}\n",
+    )
+}
+
+test "format: a closer left of where its line was" { check_spaces("        g(a,\n  )\n", "g(a,\n)\n") }
+
+test "format: indents with tabs" {
+    check_tabs("fn f() {\n    if a {\n      b()\n }\n}\n", "fn f() {\n\tif a {\n\t\tb()\n\t}\n}\n")
+}
+
+test "format: aligns with spaces after the tabs" {
+    check_tabs("fn f() {\n    let x = g(a,\n              b)\n}\n", "fn f() {\n\tlet x = g(a,\n\t\t\t  b)\n}\n")
+}
+
+test "format: keeps text inside strings, with tabs" {
+    check_tabs("fn f() {\n  let a = \"\"\"\n    x\n\ty\n    \"\"\"\n}\n", "fn f() {\n\tlet a = \"\"\"\n    x\n\ty\n    \"\"\"\n}\n")
+}
+
+test "format: joins tabs and spaces in one file" {
+    check_tabs("fn f() {\n\tif a {\n        b()\n\t    c()\n  \t}\n}\n", "fn f() {\n\tif a {\n\t\tb()\n\t\tc()\n\t}\n}\n")
+}
+
+test "format: a tab is as wide as the editor shows it" {
+    assert format("fn f() {\n  let x = g(a,\n            b)\n}\n", 2, true) == .Some("fn f() {\n\tlet x = g(a,\n\t\t\t\t\t\tb)\n}\n")
+}
+
+test "format: refuses unbalanced code, and leaves an empty file empty" {
+    assert format("fn f( {\n", 4, false) is .None
+    assert format("fn f() }\n", 4, false) is .None
+    assert format("", 4, false) == .Some("")
+}
+
+test "format: space that is not ASCII goes too, at the end of a line" {
+    check_spaces("fn f() {} // é\u{a0}\u{2003}\n", "fn f() {} // é\n")
+}
+
+test "line edits add up to the formatted text" {
+    for before in [
+        "fn f() {\na()\n}", "fn f() {\n    a()\n}\n\n\n", "\n\nfn f() {}\n\n\n\n\nfn g() {\n  b()  \n\n}", "fn f() {}", "   ",
+        "fn f() {\n    a()\n   \n\n\n\n    b()\n}\n",
+    ] {
+        let after = format(before, 4, false) ?? "?"
+        assert apply_edits(before, line_edits(before, after)) == after
+    }
+}
+
+test "line edits touch only what changed" { assert line_edits("a\n b\nc\n", "a\nb\nc\n") == [Edit { s: 2, e: 5, text: "b\n" }] }

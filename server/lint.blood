@@ -1,0 +1,389 @@
+/// `blood lint` on saved files: one process at a time, for as many files as are waiting. This decides what to run and
+/// makes sense of what comes back; others run it.
+namespace server
+
+/// How long to collect files before a run, in milliseconds, and how many files to name in one command.
+const COLLECT: u64 = 300
+const MOST: u64 = 100
+
+/// A file that waits, and whether somebody just saved it.
+priv struct Waiting {
+    path: str
+    urgent: bool
+}
+
+/// A file as it was when a run began, and what was typed since.
+priv struct Linted {
+    path: str
+    saved: str
+    edits: Vec<Edit> = []
+}
+
+priv struct LintRun {
+    id: u64
+    root: str
+    files: Vec<Linted>
+    urgent: bool
+    /// Who waits for this fix.
+    fix: Option<u64>
+}
+
+/// Arguments for `blood`, and where to run it.
+pub struct LintCommand {
+    pub id: u64
+    pub args: Vec<str>
+    pub dir: str
+}
+
+/// The findings of a run about one file, with the text they are about and what was typed into it since.
+pub struct Accepted {
+    pub path: str
+    pub text: str
+    pub findings: Vec<Finding>
+    pub edits: Vec<Edit>
+}
+
+/// What a fix came to. Without `findings` the toolchain could not check the code, and `reason` says why.
+pub struct Fixed {
+    pub ticket: u64
+    pub findings: Option<u64>
+    pub reason: str
+}
+
+pub struct Linter {
+    priv queue: Vec<Waiting>
+    priv run: Option<LintRun>
+    /// When to start the next run.
+    priv due: Option<u64>
+    /// Fixes waiting for their turn, which comes before everything in the queue, and who asked for each.
+    priv fixes: Vec<(str, u64)>
+    priv stopped: bool
+    priv runs: u64
+    /// The run that is no longer wanted, for the loop to end.
+    pub unwanted: Option<u64>
+}
+
+pub fn Linter.new() -> Linter { Linter { queue: [], run: .None, due: .None, fixes: [], stopped: false, runs: 0, unwanted: .None } }
+
+/// Lints a file soon. A file just saved goes first, before others that were only opened.
+pub fn Linter.want(mut l: Linter, path: str, urgent: bool, now: u64) {
+    if l.stopped { return }
+    if l.queue.find_index({ w => w.path == path }) is .Some(i) {
+        if urgent { l.queue[i].urgent = true }
+    } else {
+        l.queue.push(Waiting { path: "$path", urgent })
+    }
+    if urgent { l.hurry() }
+    if l.run is .None { l.due = .Some(if urgent { now } else { l.due ?? now + COLLECT }) }
+}
+
+/// Remembers what is typed while a file is linted.
+pub fn Linter.edited(mut l: Linter, path: str, edit: Edit) {
+    let .Some(run) = std.mem.take(mut l.run) else { return }
+    for f in mut run.files {
+        if f.path == path { f.edits.push(edit.clone()) }
+    }
+    l.run = .Some(run)
+}
+
+pub fn Linter.forget(mut l: Linter, path: str) {
+    l.queue.retain { w => w.path != path }
+    let .Some(run) = std.mem.take(mut l.run) else { return }
+    run.files.retain { f => f.path != path }
+    l.run = .Some(run)
+}
+
+/// Forgets every file.
+pub fn Linter.clear(mut l: Linter) {
+    l.queue.clear()
+    l.abandon()
+}
+
+pub fn Linter.stop(mut l: Linter) {
+    l.stopped = true
+    l.due = .None
+    l.clear()
+}
+
+/// Asks for a run of `blood lint --fix` on one file.
+pub fn Linter.fix(mut l: Linter, path: str, ticket: u64, now: u64) {
+    l.fixes.push(("$path", ticket))
+    l.hurry()
+    l.due = .Some(now)
+}
+
+/// When `next` has something to do.
+pub fn Linter.next_at(l: Linter) -> Option<u64> { if l.run is .None { l.due } else { .None } }
+
+/// Makes room: files that were only opened are linted again later.
+priv fn Linter.hurry(mut l: Linter) {
+    let .Some(run) = l.run.clone() else { return }
+    if run.urgent { return }
+    for f in run.files {
+        if !l.queue.any({ w => w.path == f.path }) { l.queue.push(Waiting { path: f.path.clone(), urgent: false }) }
+    }
+    l.abandon()
+}
+
+priv fn Linter.abandon(mut l: Linter) {
+    let .Some(run) = std.mem.take(mut l.run) else { return }
+    run.files.clear()
+    l.unwanted = .Some(run.id)
+    l.run = .Some(run)
+}
+
+/// The next command to run, if it is time for one. `buffer` says what the editor holds.
+pub fn Linter.next(mut l: Linter, now: u64, buffer: str -> Option<str>) -> Option<LintCommand> needs { std.sys.Fs } {
+    if l.stopped || !(l.next_at() is .Some(due) && due <= now) { return .None }
+    l.due = .None
+    if (try l.fixes.remove(0)).ok() is .Some((path, ticket)) {
+        let files = as_saved(path, buffer)
+        return .Some(l.begin(["--fix", path], files, true, .Some(ticket)))
+    }
+    while !l.queue.is_empty() {
+        let first = l.queue[l.queue.find_index({ w => w.urgent }) ?? 0].clone()
+        let root = root_of(first.path)
+        let files: Vec<Linted> = []
+        let rest: Vec<Waiting> = []
+        for w in std.mem.take(mut l.queue) {
+            if w.urgent != first.urgent || files.len() == MOST || (w.path != first.path && root_of(w.path) != root) {
+                rest.push(w.clone())
+            } else {
+                files.append_move(as_saved(w.path, buffer))
+            }
+        }
+        l.queue = rest
+        if !files.is_empty() { return .Some(l.begin([f.path.clone() for f in files], files, first.urgent, .None)) }
+    }
+    .None
+}
+
+/// Findings are about the saved text, so a file with other text in the editor gets none.
+priv fn as_saved(path: str, buffer: str -> Option<str>) -> Vec<Linted> needs { std.sys.Fs } {
+    let .Some(saved) = disk_text(path) else { return [] }
+    if buffer(path) == .Some(with_plain_breaks(saved.clone())) { [Linted { path: "$path", saved }] } else { [] }
+}
+
+priv fn Linter.begin(mut l: Linter, args: Vec<str>, files: Vec<Linted>, urgent: bool, fix: Option<u64>) -> LintCommand needs { std.sys.Fs } {
+    l.runs += 1
+    let root = root_of(args[args.len() - 1])
+    l.run = .Some(LintRun { id: l.runs, root: root.clone(), files: files.clone(), urgent, fix })
+    let all: Vec<str> = ["lint", "--json"]
+    all.append_cloned(args)
+    LintCommand { id: l.runs, args: all, dir: root }
+}
+
+/// Takes what a run printed.
+pub fn Linter.finish(mut l: Linter, printed: str, now: u64) -> (Vec<Accepted>, Option<Fixed>) needs { std.sys.Fs } {
+    let .Some(run) = std.mem.take(mut l.run) else { return ([], .None) }
+    l.unwanted = .None
+    if !l.queue.is_empty() || !l.fixes.is_empty() { l.due = .Some(now) }
+    let report = read_report(printed)
+    let accepted: Vec<Accepted> = []
+    if report is .Some(r) {
+        for f in run.files {
+            // Written in the meantime: these findings are about the text before.
+            if disk_text(f.path) != .Some(f.saved.clone()) { continue }
+            let findings = locate(r.findings ?? [], f.path, run.root, f.saved)
+            accepted.push(Accepted { path: f.path.clone(), text: with_plain_breaks(f.saved.clone()), findings, edits: f.edits.clone() })
+        }
+    }
+    let .Some(ticket) = run.fix else { return (accepted, .None) }
+    let .Some(r) = report else { return (accepted, .Some(Fixed { ticket, findings: .None, reason: "" })) }
+    (accepted, .Some(Fixed { ticket, findings: if r.findings is .Some(all) { .Some(all.len()) } else { .None }, reason: r.reason }))
+}
+
+// What it prints
+
+/// A finding as the toolchain gives it.
+pub struct RawFinding {
+    pub rule: str
+    pub message: str = ""
+    pub suggestion: str = ""
+    pub warning: bool = false
+    pub fixable: bool = false
+    /// The item it is about, and whether it is about all of it.
+    pub item: str = ""
+    pub whole: bool = false
+    /// The file, and bytes in it.
+    pub span: Option<(str, u64, u64)> = .None
+}
+
+priv struct Report {
+    findings: Option<Vec<RawFinding>>
+    /// The first of its diagnostics.
+    reason: str
+}
+
+/// What `blood lint --json` printed, or nothing when it was stopped. With `--fix`, the findings are one level down.
+priv fn read_report(printed: str) -> Option<Report> {
+    let doc = (try std.json.Doc.parse(printed)).ok()?
+    let root = doc.root()
+    if root.get("lint") is .Some(inner) && inner.is_object() {
+        let reason = first_line_of(inner)
+        return .Some(Report { findings: if inner.get("findings") is .Some(_) { read_findings(inner) } else { read_findings(root) }, reason: if reason.is_empty() { first_line_of(root) } else { reason } })
+    }
+    .Some(Report { findings: read_findings(root), reason: first_line_of(root) })
+}
+
+priv fn first_line_of(root: std.json.DocNode) -> str {
+    let .Some(all) = root.get("diagnostics") else { return "" }
+    let .Some(first) = all.at(0) else { return "" }
+    let text = first.as_str() ?? ""
+    text[..std.text.find_byte_in(text, 0, text.len(), '\n')].clone()
+}
+
+/// The list under `findings`.
+pub fn read_findings(root: std.json.DocNode) -> Option<Vec<RawFinding>> {
+    let list = root.get("findings")?
+    let out: Vec<RawFinding> = []
+    let elems = list.elems()
+    while elems.next(list) is .Some(f) {
+        let span: Option<(str, u64, u64)> = if f.get("span") is .Some(at) && at.is_object() {
+            .Some((json_str(at, ["file"]), json_at(at, ["byte_lo"], 0) { n => n.as_u64() ?? 0 }, json_at(at, ["byte_hi"], 0) { n => n.as_u64() ?? 0 }))
+        } else { .None }
+        out.push(RawFinding {
+            rule: json_str(f, ["rule"]), message: json_str(f, ["message"]), suggestion: json_str(f, ["suggestion"]), warning: json_str(f, ["severity"]) == "warning",
+            fixable: json_truthy(f, ["fixable"]), item: json_str(f, ["def_name"]), whole: json_str(f, ["site", "kind"]) == "whole", span,
+        })
+    }
+    .Some(out)
+}
+
+/// The findings about one file, each with the place of the code it is about in the text without carriage returns.
+pub fn locate(findings: [RawFinding], path: str, root: str, saved: str) -> Vec<Finding> {
+    let text = with_plain_breaks("$saved")
+    let decls: Option<Vec<Decl>> = .None
+    let out: Vec<Finding> = []
+    for f in findings {
+        if f.span is .Some((file, _, _)) && std.path.normalize(std.path.join(root, with_slashes(file))) != path { continue }
+        let place: Option<(Span, bool)> = .None
+        if f.span is .None || f.whole {
+            let all = decls ?? parse(text.clone()).decls
+            decls = .Some(all.clone())
+            if all.find_index({ d => d.full == f.item }) is .Some(i) {
+                place = if unused_entry(f, all[i], text) is .Some(entry) { .Some((entry, true)) } else { .Some((all[i].name_span, false)) }
+            }
+        }
+        if place is .None && f.span is .Some((_, lo, hi)) {
+            let s = std.text.floor_char_boundary(text, without_returns(saved, lo))
+            let e = std.text.floor_char_boundary(text, without_returns(saved, hi))
+            place = .Some(clip(f, s, text[s..std.num.max(s, e)]))
+        }
+        if place is .Some((at, exact)) {
+            out.push(Finding { s: at.s, e: at.e, exact, rule: f.rule.clone(), message: f.message.clone(), suggestion: f.suggestion.clone(), warning: f.warning, fixable: f.fixable })
+        }
+    }
+    out
+}
+
+/// Where a byte of a saved text is once its lines end in `\n` alone.
+priv fn without_returns(saved: str, at: u64) -> u64 {
+    let end = std.num.min(at, saved.len())
+    let gone: u64 = 0
+    let i: u64 = 0
+    while std.text.find_sub_in(saved, i, end, "\r\n") is .Some(next) {
+        gone += 1
+        i = next + 2
+    }
+    end - gone
+}
+
+/// The toolchain's span often runs to the end of the block. The finding is about the start of it.
+priv fn clip(f: RawFinding, s: u64, code: str) -> (Span, bool) {
+    let exact: Option<Span> = match f.rule {
+        "unused_local" => bound_name(code)
+        "unused_closure_param" => whole_word(code, quoted_word(f.message) ?? "")
+        "dead_provide_arena" => provide_head(code)
+        _ => .None
+    }
+    if exact is .Some(at) { return (Span { s: s + at.s, e: s + at.e }, true) }
+    (Span { s, e: s + without_tail(code[..std.text.find_byte_in(code, 0, code.len(), '\n')]).len() }, false)
+}
+
+/// Where a run of word characters that starts at `i` ends.
+priv fn word_ends(b: [u8], i: u64) -> u64 {
+    let e = i
+    while e < b.len() && can_be_in_word(b[e]) { e += 1 }
+    e
+}
+
+priv fn spaces_end(b: [u8], i: u64) -> u64 {
+    let e = i
+    while e < b.len() && (b[e] == ' ' || (b[e] >= '\t' && b[e] <= '\r')) { e += 1 }
+    e
+}
+
+/// The name in `let mut name`.
+priv fn bound_name(code: str) -> Option<Span> {
+    let b: [u8] = code
+    if !code.starts_with("let") { return .None }
+    let s = spaces_end(b, 3)
+    if s == 3 { return .None }
+    if code[s..].starts_with("mut") && spaces_end(b, s + 3) > s + 3 { s = spaces_end(b, s + 3) }
+    let e = word_ends(b, if code[s..].starts_with("r#") { s + 2 } else { s })
+    if e > s { .Some(Span { s, e }) } else { .None }
+}
+
+/// The first word that stands alone between backticks.
+priv fn quoted_word(message: str) -> Option<str> {
+    let b: [u8] = message
+    for i in 0..b.len() {
+        if b[i] != '`' { continue }
+        let e = word_ends(b, i + 1)
+        if e > i + 1 && e < b.len() && b[e] == '`' { return .Some(message[i + 1..e].clone()) }
+    }
+    .None
+}
+
+priv fn whole_word(code: str, name: str) -> Option<Span> {
+    let b: [u8] = code
+    let i: u64 = 0
+    while i < b.len() {
+        if !can_be_in_word(b[i]) {
+            i += 1
+            continue
+        }
+        let e = word_ends(b, i)
+        if code[i..e] == name { return .Some(Span { s: i, e }) }
+        i = e
+    }
+    .None
+}
+
+/// `provide { .. }` up to its brace.
+priv fn provide_head(code: str) -> Option<Span> {
+    let b: [u8] = code
+    if !code.starts_with("provide") { return .None }
+    let open = spaces_end(b, 7)
+    if open == b.len() || b[open] != '{' { return .None }
+    let e = open + 1
+    while e < b.len() && b[e] != '{' && b[e] != '}' { e += 1 }
+    if e < b.len() && b[e] == '}' { .Some(Span { s: 0, e: e + 1 }) } else { .None }
+}
+
+/// The entry of a `needs` or `fails` row that is not used.
+priv fn unused_entry(f: RawFinding, d: Decl, text: str) -> Option<Span> {
+    let row = match f.rule {
+        "unused_needs" => d.needs?
+        "unused_fails" => d.fails?
+        _ => return .None
+    }
+    let end = row.close?
+    let open = std.text.find_sub_in(f.message, 0, f.message.len(), "{ ")? + 2
+    let message: [u8] = f.message
+    let stop = open
+    while stop < message.len() && (can_be_in_word(message[stop]) || message[stop] == '.') { stop += 1 }
+    let (_, name) = split_name(f.message[open..stop])
+    if name.is_empty() { return .None }
+    let b: [u8] = text
+    let i = end
+    while i > 0 && b[i - 1] != '{' { i -= 1 }
+    while i < end {
+        let e = i
+        while e < end && (can_be_in_word(b[e]) || b[e] == '.') { e += 1 }
+        if e > i && split_name(text[i..e]).1 == name { return .Some(Span { s: i, e }) }
+        i = std.num.max(e, i + 1)
+    }
+    .None
+}

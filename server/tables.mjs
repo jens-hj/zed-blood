@@ -22,6 +22,8 @@ export class Tables {
   /** Names of types that came or went since the caches below were filled; one that did both is no change. */
   #changed = new Set()
   #cache = {}
+  /** The methods of a type, for `Workspace.methods` to keep until the next declaration comes or goes. */
+  methods = new Map()
 
   /**
    * @param {(type: any, from: any) => string} head the canonical name of a type's constructor
@@ -34,6 +36,7 @@ export class Tables {
 
   /** The declarations of a file (or of the library) come in, */
   link(decls) {
+    this.methods.clear()
     for (const d of decls) {
       if (d.host && !d.std) {
         fullName(d, this.#isType)
@@ -46,6 +49,7 @@ export class Tables {
 
   /** and go. */
   unlink(decls) {
+    this.methods.clear()
     for (const d of decls) {
       if (d.host && !d.std) this.#paths.get(d.host).delete(d)
       this.#unlink(d)

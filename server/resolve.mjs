@@ -10,12 +10,13 @@ import { parseType, show } from './syntax.mjs'
 
 /** A cursor in a file: the tokens around it (a string's `${...}` counts as code) and what is in scope. */
 export class Point {
-  constructor(ws, file, offset) {
+  /** `cx` is what `Infer.context` says there, when it is known already. */
+  constructor(ws, file, offset, cx) {
     this.ws = ws
     this.file = file
     this.offset = offset
     let infer = new Infer(ws, file)
-    this.cx = infer.context(offset)
+    this.cx = cx ?? infer.context(offset)
     let i = infer.indexAt(offset)
     for (let n = 0; n < 8; n++) {
       const t = infer.ts[i]?.s < offset ? infer.ts[i] : null
@@ -41,6 +42,21 @@ export class Point {
       if (t?.k === 'id' && t.s <= this.offset && this.offset <= t.e) return i
     }
     return -1
+  }
+}
+
+/** Points at many offsets of a file. Each declaration around them is walked once, not once for each. */
+export function* pointsAt(ws, file, offsets) {
+  const infer = new Infer(ws, file)
+  const groups = new Map()
+  for (const o of offsets) {
+    const d = infer.declAt(o)
+    if (groups.has(d)) groups.get(d).push(o)
+    else groups.set(d, [o])
+  }
+  for (const [d, list] of groups) {
+    const known = infer.contexts(list, d)
+    for (const o of list) yield new Point(ws, file, o, known.get(o))
   }
 }
 
@@ -316,7 +332,7 @@ export function symbolOf(point, i) {
   const d = cx.decl
   if (d) {
     const l = cx.locals.get(t.t)
-    const binder = d.binders ?? Object.defineProperty(d, 'binders', { value: new Infer(ws, file).binders(d), configurable: true }).binders
+    const binder = bindersOf(ws, file, d)
     const own = binder.get(t.s) ?? [...binder.values()].find(l => l.also?.includes(t.s))
     if (own && !l?.param) {
       const lit = own.shorthand && ts[i + 1]?.t !== ':' ? literalAt(infer, enclosing(ts, i), cx) : null
@@ -381,6 +397,16 @@ export function symbolOf(point, i) {
   function wrap(decl) {
     return decl ? ofDecl(decl) : null
   }
+}
+
+/** What each declaration of a file binds, for as long as its text is at hand. */
+const bound = new WeakMap()
+function bindersOf(ws, file, d) {
+  const { content } = file
+  if (!bound.has(content)) bound.set(content, new Map())
+  const known = bound.get(content)
+  if (!known.has(d)) known.set(d, new Infer(ws, file).binders(d))
+  return known.get(d)
 }
 
 /** The declaration, field, variant or parameter whose own name starts at `s`. */

@@ -1,8 +1,9 @@
 // Whether every name still means what it meant after a rename. The index is shown the edited files for a moment, and
 // each use of the old name and of the new one is looked up again.
 import { identifiers } from './lexer.mjs'
-import { keyOf, Point, symbolOf } from './resolve.mjs'
+import { keyOf, pointsAt, symbolOf } from './resolve.mjs'
 import { applyEdits } from './text.mjs'
+import { Turns } from './turns.mjs'
 
 const NAMELESS = new Set(['impl', 'test', 'prop'])
 const LOCAL = new Set(['local', 'param'])
@@ -12,20 +13,29 @@ const LOCAL = new Set(['local', 'param'])
  * something there; without it, the renamed use would be lost.
  * @param {Map<string, [number, number, string][]>} edits
  * @param {{path: string, s: number}[]} sites the uses that get the new name
- * @returns {{path: string, s: number, taken: boolean}|null}
+ * @param {{signal?: AbortSignal, until?: number}} [limits] when to stop looking
+ * @returns {Promise<{path: string, s: number, taken: boolean}|{gaveUp: true}|null>}
  */
-export function collision(ws, file, sym, to, edits, sites) {
+export async function collision(ws, file, sym, to, edits, sites, limits) {
   const name = to.replace(/^r#/, '')
   const twin = declaredTwice(ws, file, sym, name)
   if (twin) return { ...twin, taken: true }
 
   // What already has the new name, and what it means. A local is seen in its file alone.
   const others = []
+  const { changes } = ws
+  const turns = new Turns(limits)
   for (const path of LOCAL.has(sym.kind) ? edits.keys() : ws.files.keys()) {
     const f = ws.files.get(path)
-    if (f.manifest || !f.text.includes(name)) continue
-    for (const t of identifiers(f.all)) if (t.t === name || t.t === `r#${name}`) others.push({ path, s: t.s, key: keyAt(ws, path, t.s) })
+    if (turns.due && !(await turns.rest())) return { gaveUp: true }
+    if (!f || f.manifest || !f.text.includes(name)) continue
+    const at = [...identifiers(f.all)].filter(t => t.t === name || t.t === `r#${name}`).map(t => t.s)
+    const keys = keysAt(ws, path, at)
+    for (const s of at) others.push({ path, s, key: keys.get(s) })
   }
+
+  // The edits are for what was there before.
+  if (ws.changes !== changes) return null
 
   const old = sym.kind === 'decl' ? sym.decl.q : null
   /** What a key should have become: offsets move, and an enum may be renamed around the variant of that name. */
@@ -36,15 +46,23 @@ export function collision(ws, file, sym, to, edits, sites) {
   }
   const texts = new Map([...edits].map(([path, list]) => [path, applyEdits(ws.files.get(path).text, list)]))
   return ws.imagine(texts, () => {
-    let mine = ''
-    for (const { path, s } of sites) {
+    /** What the names at some places mean now. */
+    const now = (places, offset) => {
+      const byFile = new Map()
+      for (const x of places) byFile.has(x.path) ? byFile.get(x.path).push(offset(x)) : byFile.set(x.path, [offset(x)])
+      const keys = new Map([...byFile].map(([path, at]) => [path, keysAt(ws, path, at)]))
+      return x => keys.get(x.path).get(offset(x))
+    }
+    const renamed = now(sites, ({ path, s }) => {
       const [, , text] = edits.get(path).find(e => e[0] === s)
       // `Line { id }` becomes `Line { id: number }`, where the new name comes last.
-      const key = keyAt(ws, path, moved(edits, path, s) + (text.endsWith(`: ${to}`) ? text.length - to.length : 0))
-      mine ||= key
-      if (!key || key !== mine) return { path, s, taken: !!key }
-    }
-    const { path, s } = others.find(o => after(o.key) !== keyAt(ws, o.path, moved(edits, o.path, o.s))) ?? {}
+      return moved(edits, path, s) + (text.endsWith(`: ${to}`) ? text.length - to.length : 0)
+    })
+    const mine = sites.map(renamed).find(Boolean)
+    const lost = sites.find(x => renamed(x) !== mine || !mine)
+    if (lost) return { path: lost.path, s: lost.s, taken: !!renamed(lost) }
+    const meant = now(others, o => moved(edits, o.path, o.s))
+    const { path, s } = others.find(o => after(o.key) !== meant(o)) ?? {}
     return path ? { path, s, taken: true } : null
   })
 }
@@ -80,11 +98,13 @@ function moved(edits, path, offset) {
   return offset + by
 }
 
-/** What the name at `s` means, '' when nobody knows. */
-function keyAt(ws, path, s) {
+/** What the names that start at some offsets mean, '' where nobody knows. */
+function keysAt(ws, path, starts) {
   const file = ws.files.get(path)
-  const p = new Point(ws, file, s + 1)
-  if (p.inString) return 'text'
-  const i = p.name()
-  return i < 0 ? '' : keyOf(symbolOf(p, i), file)
+  const out = new Map()
+  for (const p of pointsAt(ws, file, new Set(starts.map(s => s + 1)))) {
+    const i = p.name()
+    out.set(p.offset - 1, p.inString ? 'text' : i < 0 ? '' : keyOf(symbolOf(p, i), file))
+  }
+  return out
 }

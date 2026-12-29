@@ -106,3 +106,19 @@ test('a file too large to read stands in the way only of names it holds', async 
   await assert.rejects(s.ask('textDocument/rename', 2, 8, { newName: 'other' }), /data\.blood is too large to index, and `used` may be used there/)
   assert.ok(await s.ask('textDocument/rename', 3, 8, { newName: 'other' }))
 })
+
+test('typing goes on during a long search', async () => {
+  const uses = 'pub fn f(n: u64) -> u64 { let a = app.go(n: n); let b = app.go(n: a); app.go(n: b) }\n'
+  const files = Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`f${i}.blood`, `namespace app.n${i}\n\n${uses.repeat(12).replace(/f\(/g, (m, at) => `f${at}(`)}`]))
+  const s = await open({ 'main.blood': 'namespace app\n\npub fn go(n: u64) -> u64 {  }\n', 'package.blood': PACKAGE, ...files })
+  await s.rpc.request('workspace/symbol', { query: 'zz' })
+  const order = []
+  const search = s.ask('textDocument/references', 2, 8).then(r => (order.push('search'), r))
+  const began = performance.now()
+  const list = await s.ask('textDocument/completion', 2, 28).then(r => (order.push('completion'), r))
+  const took = performance.now() - began
+  assert.ok(list.items.some(i => i.label === 'n'))
+  assert.equal((await search).length, 300 * 12 * 3 + 1)
+  assert.deepEqual(order, ['completion', 'search'])
+  assert.ok(took < 200, `${took} ms`)
+})

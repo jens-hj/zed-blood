@@ -39,6 +39,7 @@ const SERVER: &[(&str, &str)] = &[
     ("syntax.mjs", include_str!("../server/syntax.mjs")),
     ("tables.mjs", include_str!("../server/tables.mjs")),
     ("text.mjs", include_str!("../server/text.mjs")),
+    ("turns.mjs", include_str!("../server/turns.mjs")),
     ("workspace.mjs", include_str!("../server/workspace.mjs")),
 ];
 

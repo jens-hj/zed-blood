@@ -1,8 +1,9 @@
 import { collision } from './collide.mjs'
 import { KEYWORDS, identifiers } from './lexer.mjs'
 import { Infer } from './infer.mjs'
-import { enclosing, keyOf, Point, symbolAt, symbolOf } from './resolve.mjs'
+import { enclosing, keyOf, Point, pointsAt, symbolAt, symbolOf } from './resolve.mjs'
 import { block, signature, typeText } from './render.mjs'
+import { Turns } from './turns.mjs'
 
 const word = /^(r#)?[A-Za-z_]\w*$/
 
@@ -100,31 +101,74 @@ export function implementations(ws, file, offset) {
 }
 
 /**
- * Every use of `sym`. `unsure` holds same-named identifiers our index cannot place; the caller may ask the compiler.
- * @returns {{sure: {path: string, s: number, e: number, sym: any}[], unsure: {path: string, s: number, e: number}[]}}
+ * @typedef {{path: string, s: number, e: number}} Site
+ * @typedef {{sure: (Site & {sym: any, shorthand?: boolean})[], unsure: Site[], gaveUp?: boolean, changes?: number}} Uses `unsure` holds
+ *   same-named identifiers our index cannot place; the caller may ask the compiler. `gaveUp`: there may be more.
+ *   `changes`: the workspace's count of them when the search began.
  */
-export function references(ws, file, sym) {
-  const sure = []
-  const unsure = []
+
+/**
+ * Every use of `sym`. Others get their turn while it looks.
+ * @param {{signal?: AbortSignal, until?: number}} [limits] when to stop looking
+ * @returns {Promise<Uses>}
+ */
+export async function references(ws, file, sym, limits) {
+  const found = { sure: [], unsure: [], changes: ws.changes }
+  const turns = new Turns(limits)
+  /** The files as they were when we looked. */
+  const seen = new Map()
+  for (const f of search(ws, file, sym, ws.files.values(), found)) {
+    seen.set(f.path, f)
+    if (turns.due && !(await turns.rest())) {
+      found.gaveUp = true
+      break
+    }
+  }
+  // What was typed meanwhile has moved things, or added some.
+  const stale = new Set([...seen].filter(([p, f]) => ws.files.get(p) !== f).map(([p]) => p))
+  if (stale.size) {
+    for (const k of ['sure', 'unsure']) found[k] = found[k].filter(r => !stale.has(r.path))
+    for (const _ of search(ws, file, sym, [...stale].map(p => ws.files.get(p)).filter(Boolean), found));
+  }
+  return found
+}
+
+/** Every use of `sym` in the file it was found in, at once. @returns {Uses} */
+export function referencesIn(ws, file, sym) {
+  const found = { sure: [], unsure: [] }
+  for (const _ of search(ws, file, sym, [file], found));
+  return found
+}
+
+/** Adds the uses of `sym` in some files to `found`. Yields the file it is in whenever it could take a break. */
+function* search(ws, file, sym, files, found) {
   const key = keyOf(sym, file)
-  if (!key) return { sure, unsure }
+  if (!key) return
   const name = sym.name.replace(/^r#/, '')
   const local = inOneFile(sym)
   // A parameter is seen from outside only where a call names it: `f(count: 1)`.
   const home = sym.kind === 'param' ? sym.decl.file : sym.kind === 'local' ? file.path : null
   const fn = sym.kind === 'param' ? sym.decl : sym.local?.param ? file.decls.find(d => d.params.some(p => p.s === sym.local.s)) : null
   const named = home && new RegExp(`\\b${name}\\s*:`)
-  for (const f of local ? [ws.files.get(file.path) ?? file] : ws.files.values()) {
+  for (const f of local ? [ws.files.get(file.path) ?? file] : files) {
+    yield f
     if (f.manifest || !f.text.includes(name)) continue
     const outside = home && f.path !== home
     if (outside && !named.test(f.text)) continue
     const within = local ? new Infer(ws, f).declAt(sym.local.s) : null
+    const tokens = new Map()
     for (const t of identifiers(f.all)) {
       if (t.t !== name && t.t !== 'r#' + name) continue
       if (outside && !/^\s*:/.test(f.text.slice(t.e, t.e + 20))) continue
       if (within && (t.s < within.s || t.e > within.e)) continue
-      const p = new Point(ws, f, t.s + 1)
+      tokens.set(t.s + 1, t)
+    }
+    const sure = []
+    const unsure = []
+    for (const p of pointsAt(ws, f, tokens.keys())) {
+      yield f
       if (p.inString) continue
+      const t = tokens.get(p.offset)
       const i = p.name()
       const s = i < 0 ? null : symbolOf(p, i)
       if (s && keyOf(s, f) === key) sure.push({ path: f.path, s: t.s, e: t.e, sym: s })
@@ -133,8 +177,9 @@ export function references(ws, file, sym) {
         sure.push({ path: f.path, s: t.s, e: t.e, sym: s, shorthand: true })
       } else if (!s && !KEYWORDS.has(t.t) && plausible(p, i, sym, fn)) unsure.push({ path: f.path, s: t.s, e: t.e })
     }
+    found.sure.push(...sure.sort((a, b) => a.s - b.s))
+    found.unsure.push(...unsure.sort((a, b) => a.s - b.s))
   }
-  return { sure, unsure }
 }
 
 /** Whether a symbol is known only where it is declared. A parameter is not: calls may name it. */
@@ -155,7 +200,7 @@ function plausible(p, i, sym, fn) {
 }
 
 /** Text edits for a rename, or a message saying why it is refused. */
-export function rename(ws, file, sym, to, found) {
+export async function rename(ws, file, sym, to, found, limits) {
   if (!word.test(to) || (KEYWORDS.has(to) && !to.startsWith('r#'))) return { error: `\`${to}\` is not a valid name` }
   const refusal = renamable(sym)
   if (refusal) return { error: refusal }
@@ -163,6 +208,10 @@ export function rename(ws, file, sym, to, found) {
   if (found.unsure.length) {
     return { error: `Cannot rename safely: \`${sym.name}\` at ${where(found.unsure[0])}${found.unsure.length > 1 ? ` and ${found.unsure.length - 1} more` : ''} may or may not be the same thing` }
   }
+  const slow = { error: `Cannot rename safely: looking for every use of \`${sym.name}\` takes too long` }
+  const changed = { error: 'The code changed meanwhile. Try again.' }
+  if (found.gaveUp) return slow
+  if (found.changes !== ws.changes) return changed
   const edits = new Map()
   for (const r of found.sure) {
     const f = ws.files.get(r.path)
@@ -173,7 +222,9 @@ export function rename(ws, file, sym, to, found) {
     const text = !both ? to : sym.kind === 'local' ? `${old}: ${to}` : `${to}: ${old}`
     if (!list.some(e => e[0] === r.s)) list.push([r.s, r.e, text])
   }
-  const clash = collision(ws, file, sym, to, edits, found.sure)
+  const clash = await collision(ws, file, sym, to, edits, found.sure, limits)
+  if (found.changes !== ws.changes) return changed
+  if (clash?.gaveUp) return slow
   if (clash?.taken) return { error: `\`${to}\` already exists here (${where(clash)})` }
   if (clash) return { error: `Cannot rename safely: \`${sym.name}\` at ${where(clash)} would not be found as \`${to}\`` }
   if (sym.kind === 'decl') entries(ws, sym.decl, to, edits)

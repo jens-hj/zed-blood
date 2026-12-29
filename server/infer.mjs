@@ -30,6 +30,46 @@ export class Locals extends Map {
   }
 }
 
+/** Offsets that one walk passes, in order. A walk to a single offset may skip what it does not need; this one may not. */
+class Stops {
+  #next = 0
+  /** Bindings whose scope begins further on. */
+  #later = []
+
+  /** @param {number[]} offsets sorted @param {(offset: number, locals: Locals) => void} visit */
+  constructor(offsets, visit) {
+    Object.assign(this, { offsets, visit })
+  }
+
+  /** Whether one is after `s` and not after `e`. */
+  within(s, e) {
+    let n = this.#next
+    while (this.offsets[n] <= s) n++
+    return this.offsets[n] <= e
+  }
+
+  later(end, bind) {
+    this.#later.push({ end, bind })
+  }
+
+  /** The walk has come to `at`: whoever waits up to there hears what is in scope. */
+  reach(at, locals) {
+    for (; this.offsets[this.#next] <= at; this.#next++) {
+      const o = this.offsets[this.#next]
+      this.#bind(l => l.end < o)
+      this.visit(o, locals)
+    }
+    this.#bind(l => l.end <= at)
+  }
+
+  #bind(due) {
+    if (!this.#later.length) return
+    const now = this.#later.filter(due)
+    this.#later = this.#later.filter(l => !now.includes(l))
+    for (const { bind } of now) bind()
+  }
+}
+
 export class Infer {
   /** @param {import('./workspace.mjs').Workspace} ws */
   constructor(ws, file) {
@@ -59,13 +99,17 @@ export class Infer {
 
   /** Every local visible at `offset`, innermost last. */
   scope(offset, d = this.declAt(offset)) {
-    const locals = new Locals()
-    if (!d) return locals
-    const ns = { ns: d.ns, tparams: [...d.tparams, ...(d.parent?.tparams ?? [])], self: d.parent?.kind === 'impl' ? d.parent.target : null }
-    const cx = { ...ns, locals, decl: d }
-    for (const p of d.params) locals.set(p.name, { name: p.name, type: p.type, s: p.s, e: p.e, mode: p.mode, param: true, annotated: true })
-    if (d.body && offset > this.ts[d.body[0]].s) this.walk(d.body[0], d.body[1], offset, cx)
+    const cx = this.#enter(d)
+    if (d?.body && offset > this.ts[d.body[0]].s) this.walk(d.body[0], d.body[1], offset, cx)
     return cx.locals
+  }
+
+  /** What is known at the start of a declaration's body. */
+  #enter(d) {
+    const locals = new Locals()
+    if (!d) return { locals }
+    for (const p of d.params) locals.set(p.name, { name: p.name, type: p.type, s: p.s, e: p.e, mode: p.mode, param: true, annotated: true })
+    return { ns: d.ns, tparams: [...d.tparams, ...(d.parent?.tparams ?? [])], self: d.parent?.kind === 'impl' ? d.parent.target : null, locals, decl: d }
   }
 
   /** Every local a declaration binds, keyed by where its name starts. */
@@ -76,26 +120,39 @@ export class Infer {
     return out
   }
 
-  context(offset) {
-    const d = this.declAt(offset)
+  context(offset, d = this.declAt(offset), locals = this.scope(offset, d)) {
     return {
       ns: d?.ns ?? this.file.decls.at(-1)?.ns ?? '',
       file: this.file.path,
       pkg: this.ws.packageOf(this.file.path),
       tparams: [...(d?.tparams ?? []), ...(d?.parent?.tparams ?? [])],
       self: d?.parent?.kind === 'impl' ? d.parent.target : null,
-      locals: this.scope(offset, d),
+      locals,
       decl: d,
     }
   }
 
-  /** Walks a body up to `offset`, leaving the visible locals in `cx.locals`. */
-  walk(from, to, offset, cx, onLet) {
+  /** `context` at each of some offsets in one declaration, which walks its body once. */
+  contexts(offsets, d) {
+    const out = new Map()
+    const visit = (o, locals) => out.set(o, this.context(o, d, new Locals(locals)))
+    const cx = this.#enter(d)
+    const start = d?.body ? this.ts[d.body[0]].s : Infinity
+    const sorted = [...offsets].sort((a, b) => a - b)
+    for (const o of sorted) if (o <= start) visit(o, cx.locals)
+    const inside = sorted.filter(o => o > start)
+    if (inside.length) this.walk(d.body[0], d.body[1], inside.at(-1), cx, undefined, new Stops(inside, visit))
+    return out
+  }
+
+  /** Walks a body up to `offset`, leaving the visible locals in `cx.locals`. `stops` hears of them on the way. */
+  walk(from, to, offset, cx, onLet, stops) {
     const ts = this.ts
     const stack = []
     let pending = null
     for (let i = from; i < to && ts[i].s < offset; i++) {
       const t = ts[i]
+      stops?.reach(t.s, cx.locals)
       if (t.k === 'p') {
         if (t.t === '{') {
           const kind = pending?.at === i ? pending : { kind: 'block' }
@@ -108,7 +165,7 @@ export class Infer {
             if (header) {
               const params = this.closureParams(i, cx)
               header.names.forEach((n, k) => cx.locals.set(n.name, { ...n, type: n.type ?? params?.[k] ?? null }))
-              if (header.end < to && ts[header.end].s < offset) i = header.end
+              if (header.end < to && ts[header.end].s < offset && !stops?.within(t.s, ts[header.end].s)) i = header.end
             }
           }
         } else if (t.t === '(' || t.t === '[') {
@@ -167,15 +224,24 @@ export class Infer {
         const init = this.expr(eq + 1, to, cx)
         const type = annotated ? parseType(ts, colon + 1, eq).type : init.type
         const last = ts[Math.min(init.i, to) - 1]
-        const inside = offset <= last.e && offset > ts[eq].s
+        // What a `let` binds is not known in its own value.
+        const inside = stops ? stops.within(ts[eq].s, last.e) : offset <= last.e && offset > ts[eq].s
         let p = i + 1
         while (ts[p]?.t === 'mut' || ts[p]?.t === 'assert') p++
         const single = patEnd === p + 1 && ts[p].k === 'id'
-        if (single) {
-          const l = { name: ts[p].t, type, s: ts[p].s, e: ts[p].e, annotated, init: eq + 1 }
-          onLet?.(l, init)
-          if (!inside && l.name !== '_') cx.locals.set(l.name, l)
-        } else if (!inside) this.pattern(p, patEnd, type, cx)
+        const l = single && { name: ts[p].t, type, s: ts[p].s, e: ts[p].e, annotated, init: eq + 1 }
+        if (l) onLet?.(l, init)
+        const bind = cx => {
+          if (!l) this.pattern(p, patEnd, type, cx)
+          else if (l.name !== '_') cx.locals.set(l.name, l)
+        }
+        if (!inside) bind(cx)
+        else if (stops) {
+          const own = { ...cx, locals: new Locals(cx.locals) }
+          bind(own)
+          stops.reach(ts[eq].s, own.locals)
+          stops.later(last.e, () => bind(cx))
+        }
         i = eq
       } else if (t.t === 'for') {
         const kw = this.find(i + 1, to, 'in')
@@ -224,10 +290,13 @@ export class Infer {
           binds.push({ name: s.t, type, s: s.s, e: s.e })
           while (j < close - 1 && ts[j].t !== ',') j++
         }
-        pending = { at: close, kind: 'block', binds }
-        if (offset > ts[close - 1].s) i = close - 1
+        const body = { at: close, kind: 'block', binds }
+        pending = body
+        if (stops?.within(t.s, ts[close - 1].s)) stops.later(ts[close - 1].e, () => (pending = body))
+        else if (offset > ts[close - 1].s) i = close - 1
       }
     }
+    stops?.reach(offset, cx.locals)
   }
 
   /** Index of the first `what` at this bracket depth, stopping at a statement end. */

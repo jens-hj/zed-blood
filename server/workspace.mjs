@@ -18,6 +18,8 @@ export class Workspace {
   broken = new Set()
   /** Files too large to read. */
   skipped = new Set()
+  /** How often a file came, changed or went. */
+  changes = 0
 
   constructor({ log = () => {} } = {}) {
     this.log = log
@@ -71,11 +73,13 @@ export class Workspace {
     if (known) this.#leave(file)
     const { decls, derived, manifest } = this.record(file.path, text, false, stat)
     Object.assign(file, { decls, derived, manifest, stat })
+    this.changes++
     if (known) this.#enter(file)
   }
 
   /** Puts a parsed file in the place of what was there, or nothing. */
   put(p, file) {
+    this.changes++
     const old = this.files.get(p)
     if (old) this.#leave(old)
     if (file) {
@@ -99,11 +103,13 @@ export class Workspace {
   /** What `look` sees with other texts in some files, which then get their own back. */
   imagine(texts, look) {
     const old = [...texts.keys()].map(p => [p, this.files.get(p)])
+    const { changes } = this
     try {
       for (const [p, text] of texts) this.set(p, text, true)
       return look()
     } finally {
       for (const [p, file] of old) this.put(p, file)
+      this.changes = changes
     }
   }
 
@@ -201,9 +207,17 @@ export class Workspace {
 
   /** Functions callable as `value.name(...)` on a type, with `Self` types already known by the caller. */
   methods(t, from) {
-    const { byOwner, implsOf, byQ } = this.tables()
     const head = this.head(t, from)
     if (!head) return []
+    const { methods } = this.tables()
+    // All that is looked at below.
+    const key = `${head} ${t.slice?.p} ${t.a?.[0]?.p}`
+    if (!methods.has(key)) methods.set(key, this.#methods(t, head))
+    return methods.get(key)
+  }
+
+  #methods(t, head) {
+    const { byOwner, implsOf, byQ } = this.tables()
     const out = []
     const seen = new Set()
     const add = d => {

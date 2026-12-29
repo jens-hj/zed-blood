@@ -27,8 +27,8 @@ const bin = flag >= 0 ? argv[flag + 1] : (process.env.BLOOD ?? 'blood')
 const dashes = argv.indexOf('--')
 const nativeArgs = dashes >= 0 ? argv.slice(dashes + 1) : ['lsp']
 
-/** How long to wait, in milliseconds: for `blood lsp` to start, and for files to be read. */
-const PATIENCE = { native: 5000, package: 300, program: 10_000 }
+/** How long to wait, in milliseconds: for `blood lsp` to start, for files to be read, and for uses to be found. */
+const PATIENCE = { native: 5000, package: 300, program: 10_000, search: 20_000 }
 
 let settings = DEFAULTS
 /** What `settings` is computed from: the user's `initialization_options`, and the latest `settings`. */
@@ -485,11 +485,14 @@ const HANDLERS = {
   },
 
   async 'textDocument/references'(params) {
+    const until = performance.now() + PATIENCE.search
     return prefer('referencesProvider', 'textDocument/references', params, async () => {
       const here = await whole(params)
       const sym = here && symbolAt(here.ws, here.file, here.offset)
       if (!sym) return null
-      const found = await settle(here.ws, sym, nav.references(here.ws, here.file, sym))
+      const uses = await nav.references(here.ws, here.file, sym, { until })
+      if (uses.gaveUp) log(`stopped looking for uses of ${sym.name} after ${PATIENCE.search / 1000} s; there may be more`, 2)
+      const found = await settle(here.ws, sym, uses)
       const own = params.context?.includeDeclaration === false ? nav.definition(here.ws, here.file, sym) : []
       return found.sure.filter(r => !own.some(d => d.path === r.path && d.s === r.s)).map(location)
     })
@@ -500,8 +503,7 @@ const HANDLERS = {
       const here = await at(params)
       const sym = here && symbolAt(here.ws, here.file, here.offset)
       if (!sym) return null
-      const only = Object.assign(Object.create(here.ws), { files: new Map([[here.file.path, here.file]]) })
-      return nav.references(only, here.file, sym).sure.map(r => ({ range: lines(here.file).range(r.s, r.e), kind: 1 }))
+      return nav.referencesIn(here.ws, here.file, sym).sure.map(r => ({ range: lines(here.file).range(r.s, r.e), kind: 1 }))
     })
   },
 
@@ -526,8 +528,9 @@ const HANDLERS = {
     }
     const refusal = nav.renamable(sym) || (!nav.inOneFile(sym) && unseen(here.ws, sym.name, params.newName))
     if (refusal) throw fail(refusal)
-    const found = await settle(here.ws, sym, nav.references(here.ws, here.file, sym))
-    const { edits, error } = nav.rename(here.ws, here.file, sym, params.newName, found)
+    const limits = { until: performance.now() + PATIENCE.search }
+    const found = await settle(here.ws, sym, await nav.references(here.ws, here.file, sym, limits))
+    const { edits, error } = await nav.rename(here.ws, here.file, sym, params.newName, found, limits)
     if (error) throw fail(error)
     return workspaceEdit(edits)
   },
@@ -655,7 +658,7 @@ async function settle(ws, sym, found) {
       if (same) found.sure.push({ ...u, sym })
     }),
   )
-  return { sure: found.sure, unsure: rest }
+  return { ...found, unsure: rest }
 }
 
 const manuals = new Map()

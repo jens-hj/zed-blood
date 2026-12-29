@@ -60,11 +60,29 @@ let searched = null
 const editor = new Connection(process.stdin, process.stdout, message => {
   if (message.method === undefined) return
   if (message.id === undefined) return guard(message.method, () => onNotification(message.method, message.params ?? {}))
-  onRequest(message.method, message.params ?? {}).then(
-    result => editor.send({ id: message.id, result: result ?? null }),
-    error => editor.send({ id: message.id, error: { code: error.code ?? -32603, message: error.message } }),
-  )
+  answer(message)
 })
+
+/** The requests at work, by id. */
+const asked = new Map()
+
+/** Answers a request once: with its result, or as soon as the editor cancels it. */
+async function answer({ id, method, params }) {
+  const stop = new AbortController()
+  const cancelled = new Promise((_, reject) => {
+    stop.signal.addEventListener('abort', () => reject(Object.assign(new Error('cancelled'), { code: -32800 })))
+  })
+  asked.set(id, stop)
+  try {
+    const result = await Promise.race([onRequest(method, params ?? {}, stop.signal), cancelled])
+    editor.send({ id, result: result ?? null })
+  } catch (error) {
+    editor.send({ id, error: { code: error.code ?? -32603, message: error.message } })
+  } finally {
+    asked.delete(id)
+  }
+}
+
 process.stdin.on('end', () => quit(1))
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => quit(1))
 
@@ -282,7 +300,8 @@ function onNotification(method, params) {
     watch()
     return checkPath()
   }
-  if (method === '$/cancelRequest' || method === '$/setTrace') return
+  if (method === '$/cancelRequest') return asked.get(params.id)?.abort()
+  if (method === '$/setTrace') return
   if (method === 'textDocument/didChange') return edited(params)
   try {
     note(method, params)
@@ -399,25 +418,26 @@ function relint(p, doc) {
 const empty = r => r === null || r === undefined || (Array.isArray(r) && !r.length) || (Array.isArray(r.items) && !r.items.length)
 
 /** Asks the native server when it can do this, with its documents up to date. */
-async function ask(capability, method, params, ms) {
+async function ask(capability, method, params, signal, ms) {
   if (!native?.capabilities[capability]) return undefined
   const doc = params.textDocument && docs.get(pathOf(params.textDocument.uri))
   if (doc) flush(doc)
-  return native.request(method, params, ms)
+  return native.request(method, params, { signal, ms })
 }
 
 /** The native answer, or ours when it has none. When we have one, a busy server is not waited for. */
-async function prefer(capability, method, params, ours) {
-  const mine = Promise.resolve().then(ours)
-  const theirs = ask(capability, method, params).then(r => (empty(r) ? null : r))
+async function prefer(capability, method, params, signal, ours) {
+  // A busy moment can leave us with questions that were taken back before we came to them.
+  const mine = Promise.resolve().then(() => (signal.aborted ? null : ours()))
+  const theirs = ask(capability, method, params, signal).then(r => (empty(r) ? null : r))
   if (!native?.capabilities[capability]) return mine
   const patience = mine.then(m => (empty(m) ? new Promise(() => {}) : new Promise(r => setTimeout(r, 600, null))))
   return (await Promise.race([theirs, patience])) ?? mine
 }
 
 const HANDLERS = {
-  async 'textDocument/completion'(params) {
-    return prefer('completionProvider', 'textDocument/completion', params, async () => {
+  async 'textDocument/completion'(params, signal) {
+    return prefer('completionProvider', 'textDocument/completion', params, signal, async () => {
       const here = await at(params)
       if (!here) return null
       const snippets = !!client.textDocument?.completion?.completionItem?.snippetSupport
@@ -429,8 +449,8 @@ const HANDLERS = {
     })
   },
 
-  async 'completionItem/resolve'(item) {
-    const theirs = native?.capabilities.completionProvider?.resolveProvider && !item.data?.q ? await native.request('completionItem/resolve', item) : null
+  async 'completionItem/resolve'(item, signal) {
+    const theirs = native?.capabilities.completionProvider?.resolveProvider && !item.data?.q ? await native.request('completionItem/resolve', item, { signal }) : null
     if (theirs) return theirs
     const q = item.data?.q
     if (!q || item.documentation) return item
@@ -439,20 +459,20 @@ const HANDLERS = {
     return text ? { ...item, documentation: { kind: 'markdown', value: text } } : item
   },
 
-  async 'textDocument/signatureHelp'(params) {
-    return prefer('signatureHelpProvider', 'textDocument/signatureHelp', params, async () => {
+  async 'textDocument/signatureHelp'(params, signal) {
+    return prefer('signatureHelpProvider', 'textDocument/signatureHelp', params, signal, async () => {
       const here = await at(params)
       return here && signatureHelp(here.ws, here.file, here.offset)
     })
   },
 
-  async 'textDocument/hover'(params) {
+  async 'textDocument/hover'(params, signal) {
     const here = await at(params)
     const mine = here && nav.hover(here.ws, here.file, here.offset)
     const ours = mine && { contents: mine.contents, range: lines(here.file).range(mine.s, mine.e) }
     // The native server has no locals or fields, and answers with the enclosing item instead.
     if (mine?.sure) return ours
-    const theirs = await prefer('hoverProvider', 'textDocument/hover', params, async () => {
+    const theirs = await prefer('hoverProvider', 'textDocument/hover', params, signal, async () => {
       if (mine?.sym.decl?.std) return { ...ours, contents: { kind: 'markdown', value: await documentation(mine.sym.decl) } }
       return ours
     })
@@ -463,43 +483,43 @@ const HANDLERS = {
     return theirs
   },
 
-  async 'textDocument/definition'(params) {
-    return prefer('definitionProvider', 'textDocument/definition', params, async () => {
+  async 'textDocument/definition'(params, signal) {
+    return prefer('definitionProvider', 'textDocument/definition', params, signal, async () => {
       const here = await at(params)
       return here && nav.definition(here.ws, here.file, symbolAt(here.ws, here.file, here.offset)).map(place).filter(Boolean)
     })
   },
 
-  async 'textDocument/typeDefinition'(params) {
-    return prefer('typeDefinitionProvider', 'textDocument/typeDefinition', params, async () => {
+  async 'textDocument/typeDefinition'(params, signal) {
+    return prefer('typeDefinitionProvider', 'textDocument/typeDefinition', params, signal, async () => {
       const here = await at(params)
       return here && nav.typeDefinition(here.ws, here.file, here.offset).map(place).filter(Boolean)
     })
   },
 
-  async 'textDocument/implementation'(params) {
-    return prefer('implementationProvider', 'textDocument/implementation', params, async () => {
+  async 'textDocument/implementation'(params, signal) {
+    return prefer('implementationProvider', 'textDocument/implementation', params, signal, async () => {
       const here = await whole(params)
       return here && nav.implementations(here.ws, here.file, here.offset).map(place).filter(Boolean)
     })
   },
 
-  async 'textDocument/references'(params) {
+  async 'textDocument/references'(params, signal) {
     const until = performance.now() + PATIENCE.search
-    return prefer('referencesProvider', 'textDocument/references', params, async () => {
+    return prefer('referencesProvider', 'textDocument/references', params, signal, async () => {
       const here = await whole(params)
       const sym = here && symbolAt(here.ws, here.file, here.offset)
       if (!sym) return null
-      const uses = await nav.references(here.ws, here.file, sym, { until })
-      if (uses.gaveUp) log(`stopped looking for uses of ${sym.name} after ${PATIENCE.search / 1000} s; there may be more`, 2)
-      const found = await settle(here.ws, sym, uses)
+      const uses = await nav.references(here.ws, here.file, sym, { signal, until })
+      if (uses.gaveUp && !signal.aborted) log(`stopped looking for uses of ${sym.name} after ${PATIENCE.search / 1000} s; there may be more`, 2)
+      const found = await settle(here.ws, sym, uses, signal)
       const own = params.context?.includeDeclaration === false ? nav.definition(here.ws, here.file, sym) : []
       return found.sure.filter(r => !own.some(d => d.path === r.path && d.s === r.s)).map(location)
     })
   },
 
-  async 'textDocument/documentHighlight'(params) {
-    return prefer('documentHighlightProvider', 'textDocument/documentHighlight', params, async () => {
+  async 'textDocument/documentHighlight'(params, signal) {
+    return prefer('documentHighlightProvider', 'textDocument/documentHighlight', params, signal, async () => {
       const here = await at(params)
       const sym = here && symbolAt(here.ws, here.file, here.offset)
       if (!sym) return null
@@ -507,8 +527,8 @@ const HANDLERS = {
     })
   },
 
-  async 'textDocument/prepareRename'(params) {
-    const theirs = await ask('renameProvider', 'textDocument/prepareRename', params)
+  async 'textDocument/prepareRename'(params, signal) {
+    const theirs = await ask('renameProvider', 'textDocument/prepareRename', params, signal)
     if (theirs) return theirs
     const here = await at(params)
     const sym = here && symbolAt(here.ws, here.file, here.offset)
@@ -517,8 +537,8 @@ const HANDLERS = {
     return { range: lines(here.file).range(sym.s, sym.e), placeholder: sym.name }
   },
 
-  async 'textDocument/rename'(params) {
-    const theirs = await ask('renameProvider', 'textDocument/rename', params)
+  async 'textDocument/rename'(params, signal) {
+    const theirs = await ask('renameProvider', 'textDocument/rename', params, signal)
     if (theirs) return theirs
     let here = await at(params)
     let sym = here && symbolAt(here.ws, here.file, here.offset)
@@ -528,37 +548,37 @@ const HANDLERS = {
     }
     const refusal = nav.renamable(sym) || (!nav.inOneFile(sym) && unseen(here.ws, sym.name, params.newName))
     if (refusal) throw fail(refusal)
-    const limits = { until: performance.now() + PATIENCE.search }
-    const found = await settle(here.ws, sym, await nav.references(here.ws, here.file, sym, limits))
+    const limits = { signal, until: performance.now() + PATIENCE.search }
+    const found = await settle(here.ws, sym, await nav.references(here.ws, here.file, sym, limits), signal)
     const { edits, error } = await nav.rename(here.ws, here.file, sym, params.newName, found, limits)
     if (error) throw fail(error)
     return workspaceEdit(edits)
   },
 
-  async 'textDocument/documentSymbol'(params) {
-    return prefer('documentSymbolProvider', 'textDocument/documentSymbol', params, async () => {
+  async 'textDocument/documentSymbol'(params, signal) {
+    return prefer('documentSymbolProvider', 'textDocument/documentSymbol', params, signal, async () => {
       const here = spot(params)
       return here && nav.documentSymbols(here.file, lines(here.file))
     })
   },
 
-  async 'workspace/symbol'(params) {
-    return prefer('workspaceSymbolProvider', 'workspace/symbol', params, async () => {
+  async 'workspace/symbol'(params, signal) {
+    return prefer('workspaceSymbolProvider', 'workspace/symbol', params, signal, async () => {
       await searched
       await Promise.race([Promise.all(checkouts.shown().map(c => c.done)), after(PATIENCE.program)])
       return nav.workspaceSymbols(checkouts.shown().flatMap(c => [...c.files.values()]), params.query ?? '').map(({ path: p, s, e, ...x }) => ({ ...x, location: location({ path: p, s, e }) }))
     })
   },
 
-  async 'textDocument/foldingRange'(params) {
-    return prefer('foldingRangeProvider', 'textDocument/foldingRange', params, async () => {
+  async 'textDocument/foldingRange'(params, signal) {
+    return prefer('foldingRangeProvider', 'textDocument/foldingRange', params, signal, async () => {
       const here = spot(params)
       return here && nav.folds(here.file, lines(here.file))
     })
   },
 
-  async 'textDocument/inlayHint'(params) {
-    return prefer('inlayHintProvider', 'textDocument/inlayHint', params, async () => {
+  async 'textDocument/inlayHint'(params, signal) {
+    return prefer('inlayHintProvider', 'textDocument/inlayHint', params, signal, async () => {
       const here = await at(params)
       const want = settings.inlay_hints
       if (!here || (!want.types && !want.arguments)) return null
@@ -574,18 +594,18 @@ const HANDLERS = {
     })
   },
 
-  async 'textDocument/formatting'(params) {
-    return (await ask('documentFormattingProvider', 'textDocument/formatting', params)) ?? formatted(params, () => true)
+  async 'textDocument/formatting'(params, signal) {
+    return (await ask('documentFormattingProvider', 'textDocument/formatting', params, signal)) ?? formatted(params, () => true)
   },
 
-  async 'textDocument/rangeFormatting'(params) {
+  async 'textDocument/rangeFormatting'(params, signal) {
     const { start, end } = params.range
     const touches = r => r.start.line <= end.line && (r.end.line > start.line || (r.end.line === start.line && r.end.character > 0))
-    return (await ask('documentRangeFormattingProvider', 'textDocument/rangeFormatting', params)) ?? formatted(params, touches)
+    return (await ask('documentRangeFormattingProvider', 'textDocument/rangeFormatting', params, signal)) ?? formatted(params, touches)
   },
 
-  async 'textDocument/codeAction'(params) {
-    const theirs = (await ask('codeActionProvider', 'textDocument/codeAction', params)) ?? []
+  async 'textDocument/codeAction'(params, signal) {
+    const theirs = (await ask('codeActionProvider', 'textDocument/codeAction', params, signal)) ?? []
     const here = await at(params)
     if (!here || here.file.manifest) return theirs
     const table = lines(here.file)
@@ -605,8 +625,8 @@ const HANDLERS = {
     ]
   },
 
-  async 'workspace/executeCommand'(params) {
-    if (params.command !== 'blood.lintFix') return native.request('workspace/executeCommand', params)
+  async 'workspace/executeCommand'(params, signal) {
+    if (params.command !== 'blood.lintFix') return native.request('workspace/executeCommand', params, { signal })
     const p = pathOf(params.arguments[0])
     const doc = docs.get(p)
     const before = readText(p)
@@ -639,14 +659,14 @@ async function formatted(params, keep) {
 }
 
 /** Splits same-named identifiers we could not place into uses and strangers, by asking the compiler where each is defined. */
-async function settle(ws, sym, found) {
-  if (!found.unsure.length || !native?.up || !native.capabilities.definitionProvider || found.unsure.length > 400) return found
+async function settle(ws, sym, found, signal) {
+  if (signal.aborted || !found.unsure.length || !native?.up || !native.capabilities.definitionProvider || found.unsure.length > 400) return found
   const targets = nav.definition(ws, { path: sym.local ? found.sure[0]?.path : '' }, sym)
   const rest = []
   await Promise.all(
     found.unsure.map(async u => {
       const f = ws.files.get(u.path)
-      const reply = await ask('definitionProvider', 'textDocument/definition', { textDocument: { uri: uriOf(u.path) }, position: lines(f).position(u.s) }, 3000)
+      const reply = await ask('definitionProvider', 'textDocument/definition', { textDocument: { uri: uriOf(u.path) }, position: lines(f).position(u.s) }, signal, 3000)
       const hits = [reply ?? []].flat()
       if (!hits.length) return rest.push(u)
       const same = hits.some(h => {
@@ -689,7 +709,7 @@ function workspaceEdit(edits) {
   return { changes }
 }
 
-async function onRequest(method, params) {
+async function onRequest(method, params, signal) {
   if (method === 'initialize') return initialize(params)
   if (method === 'shutdown') {
     // Not left for `exit`: the editor may end this process right after it.
@@ -697,11 +717,11 @@ async function onRequest(method, params) {
     await native?.stop()
     return null
   }
-  if (HANDLERS[method]) return HANDLERS[method](params)
+  if (HANDLERS[method]) return HANDLERS[method](params, signal)
   const doc = params.textDocument && docs.get(pathOf(params.textDocument.uri))
   if (doc) flush(doc)
   if (!native?.up) return null
-  const reply = await native.rpc.request(method, params)
+  const reply = await native.rpc.request(method, params, signal)
   if (reply.error) throw Object.assign(new Error(reply.error.message), { code: reply.error.code })
   return reply.result
 }

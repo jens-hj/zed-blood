@@ -4,7 +4,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { Checkouts } from '../checkouts.mjs'
 import { Progress } from '../progress.mjs'
-import { open, place, stub } from './session.mjs'
+import { open, place, sleep, stub } from './session.mjs'
 
 const PACKAGE = 'Package { name: "app" }\n'
 /** A program of many files, each with a few things in it. */
@@ -107,11 +107,17 @@ test('a file too large to read stands in the way only of names it holds', async 
   assert.ok(await s.ask('textDocument/rename', 3, 8, { newName: 'other' }))
 })
 
-test('typing goes on during a long search', async () => {
+/** A function that a program of 300 files uses all over, on line 3 of the open one. */
+async function popular() {
   const uses = 'pub fn f(n: u64) -> u64 { let a = app.go(n: n); let b = app.go(n: a); app.go(n: b) }\n'
   const files = Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`f${i}.blood`, `namespace app.n${i}\n\n${uses.repeat(12).replace(/f\(/g, (m, at) => `f${at}(`)}`]))
   const s = await open({ 'main.blood': 'namespace app\n\npub fn go(n: u64) -> u64 {  }\n', 'package.blood': PACKAGE, ...files })
   await s.rpc.request('workspace/symbol', { query: 'zz' })
+  return s
+}
+
+test('typing goes on during a long search', async () => {
+  const s = await popular()
   const order = []
   const search = s.ask('textDocument/references', 2, 8).then(r => (order.push('search'), r))
   const began = performance.now()
@@ -121,4 +127,32 @@ test('typing goes on during a long search', async () => {
   assert.equal((await search).length, 300 * 12 * 3 + 1)
   assert.deepEqual(order, ['completion', 'search'])
   assert.ok(took < 200, `${took} ms`)
+})
+
+test('a cancelled request is answered at once, and only once', async () => {
+  const s = await popular()
+  const stop = new AbortController()
+  const search = s.rpc.request('textDocument/references', { textDocument: { uri: s.uri }, position: { line: 2, character: 8 } }, stop.signal)
+  await sleep(20)
+  const began = performance.now()
+  stop.abort()
+  assert.equal((await search).error?.code, -32800)
+  const took = performance.now() - began
+  assert.ok(took < 50, `${took} ms`)
+  await sleep(300)
+  assert.deepEqual(s.seen.filter(m => m.method === undefined), [])
+  // Nothing of it stays behind.
+  assert.equal((await s.ask('textDocument/references', 2, 8)).length, 300 * 12 * 3 + 1)
+})
+
+test('the native server hears what nobody waits for', async () => {
+  const s = await open('namespace a\n')
+  const stop = new AbortController()
+  const reply = s.rpc.request('blood/think', {}, stop.signal)
+  let id
+  while (!(id = s.heard().find(l => l.thinks)?.thinks)) await sleep(20)
+  stop.abort()
+  assert.equal((await reply).error?.code, -32800)
+  while (!s.heard().some(l => l.cancelled)) await sleep(20)
+  assert.equal(s.heard().find(l => l.cancelled).cancelled, id)
 })

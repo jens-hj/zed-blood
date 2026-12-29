@@ -56,10 +56,11 @@ export class Connection {
     this.send({ method, params })
   }
 
-  /** Resolves to the whole reply, `{result}` or `{error}`. */
-  request(method, params) {
-    if (this.closed) return Promise.resolve({ error: { code: -32099, message: 'connection closed' } })
+  /** Resolves to the whole reply, `{result}` or `{error}`. The other side hears when `signal` says that nobody needs it. */
+  request(method, params, signal) {
+    if (this.closed || signal?.aborted) return Promise.resolve({ error: { code: -32099, message: 'connection closed' } })
     const id = `proxy-${this.nextId++}`
+    signal?.addEventListener('abort', () => this.waiting.has(id) && this.notify('$/cancelRequest', { id }))
     return new Promise(resolve => {
       this.waiting.set(id, resolve)
       this.send({ id, method, params })

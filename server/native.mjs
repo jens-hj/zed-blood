@@ -58,13 +58,13 @@ export class Native {
   }
 
   /** The result, or undefined when the server is down, fails or takes longer than `ms`. */
-  async request(method, params, ms = 30_000) {
+  async request(method, params, { signal, ms = 30_000 } = {}) {
     if (!this.up) return undefined
     let timer
     const late = new Promise(resolve => {
       timer = setTimeout(resolve, ms)
     })
-    const reply = await Promise.race([this.rpc.request(method, params), late])
+    const reply = await Promise.race([this.rpc.request(method, params, signal), late])
     clearTimeout(timer)
     return reply?.error ? undefined : reply?.result
   }

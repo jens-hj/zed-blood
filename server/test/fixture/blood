@@ -47,6 +47,9 @@ if (command === 'lint') {
   const editor = new Connection(process.stdin, process.stdout, m => {
     if (m.method === 'initialize') return void setTimeout(() => editor.send({ id: m.id, result: { serverInfo: { name: 'stub', version: '9' }, capabilities: { hoverProvider: true, textDocumentSync: 1 } } }), +(process.env.BLOOD_START_MS ?? 0))
     if (m.method === 'textDocument/hover') return editor.send({ id: m.id, result: { contents: 'native hover' } })
+    // One that takes for ever.
+    if (m.method === 'blood/think') return note({ thinks: m.id })
+    if (m.method === '$/cancelRequest') return note({ cancelled: m.params.id }), editor.send({ id: m.params.id, error: { code: -32800, message: 'cancelled' } })
     if (m.method === 'shutdown') return editor.send({ id: m.id, result: null })
     if (m.method === 'exit') process.exit(0)
     const text = m.params?.textDocument?.text ?? m.params?.contentChanges?.[0]?.text

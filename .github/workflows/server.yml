@@ -35,7 +35,8 @@ jobs:
             archive: linux-arm64.tar.gz
             sha256: 5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870
           - platform: macos-arm64
-            runner: macos-15
+            # A Mac of our own, by its label, for when GitHub has none free. Never for a pull request, which could be anyone's.
+            runner: ${{ github.event_name != 'pull_request' && vars.MAC_RUNNER || 'macos-15' }}
             target: aarch64-apple-darwin
             archive: macos-arm64.tar.gz
             sha256: d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028

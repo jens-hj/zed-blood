@@ -83,13 +83,27 @@ const FIX = {
     const at = text.indexOf(name, d.s)
     if (at < 0 || at > d.e) return
     const cx = infer.context(d.s)
-    const { ns } = cx
-    const last = name.split('.').at(-1)
-    const paths = (ws.tables().byShort.get(last) ?? []).filter(x => visible(ws, x, cx)).map(x => spelled(ws, x, ns, cx.locals))
-    const suggested = /did you mean (.+?)\?/.exec(d.message)?.[1].split(/, | or /).map(n => near(ws, n.replaceAll('`', ''), ns)) ?? []
-    const mine = p => (ws.resolve(p, ns)?.std === true ? 1 : 0)
-    const all = [...new Set([...paths, ...suggested])].filter(p => p !== name).sort((a, b) => mine(a) - mine(b)).slice(0, 6)
-    for (const p of all) add(`Use \`${p}\``, [[at, at + name.length, p]], { preferred: all.length === 1 })
+    const { ns, locals } = cx
+    // The compiler names what it cannot place. The words after it say more: `text.starts_with` can only be in `std.text`.
+    const hole = text[at - 1] === '$'
+    const given = name.split('.')
+    const words = hole ? given : /^[\w#]+(\.[\w#]+)*/.exec(text.slice(at, at + 500))[0].split('.')
+    const start = n => words.slice(0, n).join('.')
+    let found = []
+    for (let n = words.length; n >= given.length && !found.length; n--) {
+      const tail = `.${start(n)}`.replaceAll('r#', '')
+      found = (ws.tables().byShort.get(words[n - 1]) ?? [])
+        .filter(x => x !== cx.decl && `.${x.q}`.endsWith(tail) && visible(ws, x, cx, 'name') && (n === words.length || leads(ws, x.q, words[n])))
+        .sort((x, y) => rank(ws, x) - rank(ws, y)).map(x => [spelled(ws, x, ns, locals), n])
+    }
+    const suggested = (/did you mean (.+?)\?/.exec(d.message)?.[1].split(/, | or /) ?? []).map(q => q.replaceAll('`', ''))
+      .filter(q => words.length === given.length || leads(ws, q, words[given.length]))
+      .map(q => [near(ws, q, ns), given.length])
+    const foreign = ([p]) => (ws.resolve(p, ns)?.file ? 0 : 1)
+    const whole = ([p, n]) => [p, ...words.slice(n)].join('.')
+    const all = [...found, ...suggested].filter((x, i, a) => whole(x) !== start(words.length) && a.findIndex(y => whole(y) === whole(x)) === i)
+      .sort((x, y) => foreign(x) - foreign(y)).slice(0, 6)
+    for (const [p, n] of all) add(`Use \`${p}\``, [[at, at + start(n).length, hole && /\W/.test(p) ? `{${p}}` : p]], { preferred: all.length === 1 })
   },
 
   unknown_field({ d, text, add }) {
@@ -183,6 +197,18 @@ function insertInList(text, close, names) {
 function near(ws, q, ns) {
   const d = ws.tables().byQ.get(q)
   return d ? spelled(ws, d, ns) : q
+}
+
+/** Own code before the library, functions of a namespace before those of a type. */
+function rank(ws, d) {
+  return (d.std ? 2 : 0) + (ws.tables().byQ.has(d.owner) ? 1 : 0)
+}
+
+/** Whether `next` can stand behind the full name `q`. */
+function leads(ws, q, next) {
+  const d = ws.tables().byQ.get(q)
+  if (d?.kind === 'const' || ws.tables().children.get(q)?.has(next)) return true
+  return !!d && (d.variants.some(v => v.name === next) || ws.methods({ p: q, a: [] }).some(m => m.short === next))
 }
 
 /** The first `{` between two offsets. */

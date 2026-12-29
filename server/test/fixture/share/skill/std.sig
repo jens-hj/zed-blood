@@ -21,3 +21,6 @@ struct std.sys.IoError { path: str }
 layer std.sys.Stdio.Null: std.sys.Stdio
 struct std.Map<K, V> { priv keys: buf<K>, priv values: buf<V>, priv slots: buf<u64> }
 fn std.Map.len<K, V>(m: std.Map<K, V>) -> u64
+fn std.bytes.starts_with(d: [u8], prefix: [u8]) -> bool
+fn std.sys.Stdio.eprintln(s: str)
+fn std.text.starts_with(s: str, prefix: str) -> bool

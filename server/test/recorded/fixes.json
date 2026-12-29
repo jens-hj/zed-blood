@@ -380,5 +380,131 @@
         "compiles": true
       }
     }
+  },
+  "nb1": {
+    "source": "namespace nb1\n\npub fn f(s: str) -> bool { text.starts_with(s, \"a\") }\n",
+    "code": "unbound_name",
+    "message": "text is not bound; did you mean std.Uuid.text or std.sys.IpAddr.text or std.sys.Ipv4Addr.text?",
+    "at": [
+      42,
+      46
+    ],
+    "fixes": {
+      "Use `std.text.starts_with`": {
+        "text": "namespace nb1\n\npub fn f(s: str) -> bool { std.text.starts_with(s, \"a\") }\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "nb2": {
+    "source": "namespace nb2\n\npub fn f(s: str) -> bool { std.starts_with(s, \"a\") }\n",
+    "code": "unbound_name",
+    "message": "std.starts_with is not bound; did you mean std.bytes.starts_with or std.text.starts_with?",
+    "at": [
+      42,
+      57
+    ],
+    "fixes": {
+      "Use `std.bytes.starts_with`": {
+        "text": "namespace nb2\n\npub fn f(s: str) -> bool { std.bytes.starts_with(s, \"a\") }\n",
+        "preferred": false,
+        "compiles": true
+      },
+      "Use `std.text.starts_with`": {
+        "text": "namespace nb2\n\npub fn f(s: str) -> bool { std.text.starts_with(s, \"a\") }\n",
+        "preferred": false,
+        "compiles": true
+      }
+    }
+  },
+  "nb3": {
+    "source": "namespace nb3\n\npub fn f() { sys.Stdio.eprintln(\"x\") }\n",
+    "code": "unbound_name",
+    "message": "sys.Stdio is not bound; did you mean std.sys.Stdio?",
+    "at": [
+      28,
+      37
+    ],
+    "fixes": {
+      "Use `std.sys.Stdio.eprintln`": {
+        "text": "namespace nb3\n\npub fn f() { std.sys.Stdio.eprintln(\"x\") }\n",
+        "preferred": true,
+        "compiles": false
+      }
+    }
+  },
+  "nb4": {
+    "source": "namespace nb4\n\npub fn hello() -> u64 { 1 }\npub fn f() -> u64 { helo() }\n",
+    "code": "unbound_name",
+    "message": "helo is not bound; did you mean cli.help or nb4.hello?",
+    "at": [
+      63,
+      69
+    ],
+    "fixes": {
+      "Use `hello`": {
+        "text": "namespace nb4\n\npub fn hello() -> u64 { 1 }\npub fn f() -> u64 { hello() }\n",
+        "preferred": false,
+        "compiles": true
+      },
+      "Use `cli.help`": {
+        "text": "namespace nb4\n\npub fn hello() -> u64 { 1 }\npub fn f() -> u64 { cli.help() }\n",
+        "preferred": false,
+        "compiles": false
+      }
+    }
+  },
+  "nb5": {
+    "source": "namespace nb5\n\npub fn f() -> u64 { heap.live_bytes() }\n",
+    "code": "unbound_name",
+    "message": "heap is not bound; did you mean cli.help?",
+    "at": [
+      35,
+      39
+    ],
+    "fixes": {}
+  },
+  "nb6": {
+    "source": "namespace nb6\n\npub fn f(s: str) -> str { \"a ${text.trim(s)} b\" }\n",
+    "code": "unbound_name",
+    "message": "text is not bound; did you mean std.Uuid.text or std.sys.IpAddr.text or std.sys.Ipv4Addr.text?",
+    "at": [
+      46,
+      50
+    ],
+    "fixes": {
+      "Use `std.text.trim`": {
+        "text": "namespace nb6\n\npub fn f(s: str) -> str { \"a ${std.text.trim(s)} b\" }\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "nb7": {
+    "source": "namespace nb7\n\npub struct T { n: u64 }\npub const T.MAX: u64 = 3\npub fn f() -> str { \"at most $MAX\" }\n",
+    "code": "unbound_name",
+    "message": "MAX is not bound; did you mean nb7.T.MAX or std.f32.MAX or std.f64.MAX?; `$MAX` in a string interpolates `MAX`: write `$$` for a literal `$`",
+    "at": [
+      93,
+      97
+    ],
+    "fixes": {
+      "Use `T.MAX`": {
+        "text": "namespace nb7\n\npub struct T { n: u64 }\npub const T.MAX: u64 = 3\npub fn f() -> str { \"at most ${T.MAX}\" }\n",
+        "preferred": false,
+        "compiles": true
+      },
+      "Use `std.f32.MAX`": {
+        "text": "namespace nb7\n\npub struct T { n: u64 }\npub const T.MAX: u64 = 3\npub fn f() -> str { \"at most ${std.f32.MAX}\" }\n",
+        "preferred": false,
+        "compiles": true
+      },
+      "Use `std.f64.MAX`": {
+        "text": "namespace nb7\n\npub struct T { n: u64 }\npub const T.MAX: u64 = 3\npub fn f() -> str { \"at most ${std.f64.MAX}\" }\n",
+        "preferred": false,
+        "compiles": true
+      }
+    }
   }
 }

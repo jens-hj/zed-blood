@@ -1,7 +1,7 @@
 //! Where the `blood` program comes from: settings, the shell's `PATH`, the installer's directory, a download.
 
 use crate::{flag, work_path};
-use std::{fs, path::Path};
+use std::{fmt, fs, path::Path};
 use zed_extension_api::{
     self as zed, Architecture, DownloadedFileType, GithubReleaseOptions, LanguageServerId,
     LanguageServerInstallationStatus as Status, Os, Result, Worktree, serde_json::Value,
@@ -9,12 +9,47 @@ use zed_extension_api::{
 
 const REPOSITORY: &str = "anomalyco/blood";
 
+/// A release of Blood. Text from a manifest or a server gets into a URL or a path only through this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version([u32; 3]);
+
+impl Version {
+    /// Reads `1.2.3` or `v1.2.3`, and nothing else.
+    fn parse(text: &str) -> Option<Self> {
+        let mut parts = text
+            .strip_prefix('v')
+            .unwrap_or(text)
+            .split('.')
+            .map(|part| {
+                let digits = part.bytes().all(|b| b.is_ascii_digit());
+                digits.then(|| part.parse().ok())?
+            });
+        let version = [parts.next()??, parts.next()??, parts.next()??];
+        parts.next().is_none().then_some(Self(version))
+    }
+
+    /// The directory it is unpacked to.
+    fn dir(self) -> String {
+        format!("blood-{self}")
+    }
+}
+
+impl fmt::Display for Version {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let [major, minor, patch] = self.0;
+        write!(f, "{major}.{minor}.{patch}")
+    }
+}
+
+/// The program downloaded in this session, and the pin it was downloaded for.
+pub type Downloaded = Option<(Option<Version>, String)>;
+
 pub fn find(
     worktree: &Worktree,
     environment: &[(String, String)],
     settings: Option<&Value>,
     id: &LanguageServerId,
-    downloaded: &mut Option<String>,
+    downloaded: &mut Downloaded,
 ) -> Result<String> {
     let get = |name: &str| {
         environment
@@ -42,29 +77,52 @@ pub fn find(
             "`blood` is not on PATH. Install it, or set `lsp.blood.settings.toolchain`.".into(),
         );
     }
-    if let Some(path) = downloaded.as_ref().filter(|path| Path::new(path).is_file()) {
+    let pin = pinned(worktree)?;
+    if let Some((_, path)) = downloaded
+        .as_ref()
+        .filter(|(for_pin, path)| *for_pin == pin && Path::new(path).is_file())
+    {
         return Ok(path.clone());
     }
-    let path = download(id, pinned(worktree))
+    let path = download(id, pin)
         .map_err(|e| format!("`blood` is not installed, and downloading it failed: {e}"))?;
-    *downloaded = Some(path.clone());
+    *downloaded = Some((pin, path.clone()));
     Ok(path)
 }
 
-/// The version a project's manifest asks for with `toolchain: "0.0.26"`.
-fn pinned(worktree: &Worktree) -> Option<String> {
-    ["workspace.blood", "package.blood"]
-        .iter()
-        .find_map(|name| toolchain_field(&worktree.read_text_file(name).ok()?))
+/// The version a project's manifest asks for with `toolchain: "0.0.26"`. Only the opened folder's own manifests
+/// can be read from here: the pin of a workspace above it is out of reach.
+fn pinned(worktree: &Worktree) -> Result<Option<Version>> {
+    for name in ["workspace.blood", "package.blood"] {
+        let Ok(manifest) = worktree.read_text_file(name) else {
+            continue;
+        };
+        if let Some(version) = pin(&manifest)? {
+            return Ok(Some(version));
+        }
+    }
+    Ok(None)
 }
 
-fn toolchain_field(manifest: &str) -> Option<String> {
-    manifest.lines().find_map(|line| {
-        let line = line.split("//").next()?;
-        let (_, value) = line.split_once("toolchain:")?;
-        let version = value.split('"').nth(1)?.trim_start_matches('v');
-        (!version.is_empty()).then(|| version.to_owned())
-    })
+/// The pin in a manifest. One that is not a version is an error: taking the latest release instead would
+/// quietly run another compiler than the project asks for.
+fn pin(manifest: &str) -> Result<Option<Version>> {
+    let code: Vec<_> = manifest
+        .lines()
+        .filter_map(|line| line.split("//").next())
+        .collect();
+    let code = code.join("\n");
+    let text = code
+        .split_once("toolchain:")
+        .and_then(|(_, value)| value.trim_start().strip_prefix('"')?.split('"').next());
+    let Some(text) = text else { return Ok(None) };
+    let version = Version::parse(text).ok_or_else(|| {
+        format!(
+            "`toolchain: \"{text}\"` is not a version number. \
+             Fix it in the manifest, or set `lsp.blood.settings.toolchain`."
+        )
+    })?;
+    Ok(Some(version))
 }
 
 fn executable() -> &'static str {
@@ -80,14 +138,14 @@ fn is_complete(dir: &str) -> bool {
 }
 
 /// Toolchains downloaded earlier, newest last.
-fn cached() -> Vec<([u32; 3], String)> {
+fn cached() -> Vec<(Version, String)> {
     let mut found: Vec<_> = fs::read_dir(".")
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|entry| {
             let dir = entry.file_name().into_string().ok()?;
-            Some((parse_version(dir.strip_prefix("blood-")?)?, dir))
+            Some((Version::parse(dir.strip_prefix("blood-")?)?, dir))
         })
         .filter(|(_, dir)| is_complete(dir))
         .collect();
@@ -95,25 +153,18 @@ fn cached() -> Vec<([u32; 3], String)> {
     found
 }
 
-fn parse_version(text: &str) -> Option<[u32; 3]> {
-    let mut parts = text
-        .trim_start_matches('v')
-        .split('.')
-        .map(|part| part.parse().ok());
-    let version = [parts.next()??, parts.next()??, parts.next()??];
-    parts.next().is_none().then_some(version)
+/// What to delete after unpacking `keep`: all but that one and the newest of the others.
+fn stale(cached: &[(Version, String)], keep: &str) -> Vec<String> {
+    let others = cached.iter().rev().filter(|(_, dir)| dir != keep);
+    others.skip(1).map(|(_, dir)| dir.clone()).collect()
 }
 
-fn download(id: &LanguageServerId, pinned: Option<String>) -> Result<String> {
+fn download(id: &LanguageServerId, pin: Option<Version>) -> Result<String> {
     zed::set_language_server_installation_status(id, &Status::CheckingForUpdate);
-    let result = fetch(id, pinned.as_deref()).or_else(|error| {
+    let result = fetch(id, pin).or_else(|error| match (pin, cached().pop()) {
         // Offline: an older download still works, unless the project asks for another version.
-        let old = cached()
-            .into_iter()
-            .rev()
-            .map(|(_, dir)| dir)
-            .find(|dir| pinned.as_ref().is_none_or(|v| *dir == format!("blood-{v}")));
-        old.ok_or(error)
+        (None, Some((_, dir))) => Ok(dir),
+        _ => Err(error),
     });
     match result {
         Ok(dir) => {
@@ -127,14 +178,11 @@ fn download(id: &LanguageServerId, pinned: Option<String>) -> Result<String> {
     }
 }
 
-fn fetch(id: &LanguageServerId, pinned: Option<&str>) -> Result<String> {
-    if let Some(dir) = pinned
-        .map(|version| format!("blood-{version}"))
-        .filter(|dir| is_complete(dir))
-    {
+fn fetch(id: &LanguageServerId, pin: Option<Version>) -> Result<String> {
+    if let Some(dir) = pin.map(Version::dir).filter(|dir| is_complete(dir)) {
         return Ok(dir);
     }
-    let release = match pinned {
+    let release = match pin {
         Some(version) => zed::github_release_by_tag_name(REPOSITORY, &format!("v{version}"))?,
         None => zed::latest_github_release(
             REPOSITORY,
@@ -144,7 +192,8 @@ fn fetch(id: &LanguageServerId, pinned: Option<&str>) -> Result<String> {
             },
         )?,
     };
-    let version = release.version.trim_start_matches('v');
+    let version = Version::parse(&release.version)
+        .ok_or_else(|| format!("`{}` is not a version number", release.version))?;
     let (platform, kind) = match zed::current_platform() {
         (Os::Linux, Architecture::X8664) => ("linux-x86_64.tar.gz", DownloadedFileType::GzipTar),
         (Os::Linux, Architecture::Aarch64) => ("linux-arm64.tar.gz", DownloadedFileType::GzipTar),
@@ -157,7 +206,7 @@ fn fetch(id: &LanguageServerId, pinned: Option<&str>) -> Result<String> {
             );
         }
     };
-    let dir = format!("blood-{version}");
+    let dir = version.dir();
     if is_complete(&dir) {
         return Ok(dir);
     }
@@ -177,10 +226,8 @@ fn fetch(id: &LanguageServerId, pinned: Option<&str>) -> Result<String> {
     if kind_is_unix() {
         zed::make_file_executable(&format!("{dir}/{}", executable()))?;
     }
-    // Keep this one and what it replaces; anything older is dead weight.
-    let old = cached();
-    for (_, stale) in old.iter().rev().skip(2) {
-        fs::remove_dir_all(stale).ok();
+    for old in stale(&cached(), &dir) {
+        fs::remove_dir_all(old).ok();
     }
     Ok(dir)
 }
@@ -193,28 +240,51 @@ fn kind_is_unix() -> bool {
 mod tests {
     use super::*;
 
+    fn pinned(value: &str) -> Result<Option<Version>> {
+        pin(&format!("Package {{\n    toolchain: \"{value}\"\n}}"))
+    }
+
     #[test]
     fn reads_versions() {
-        assert_eq!(parse_version("0.0.26"), Some([0, 0, 26]));
-        assert_eq!(parse_version("v1.2.3"), Some([1, 2, 3]));
-        assert_eq!(parse_version("1.2"), None);
-        assert_eq!(parse_version("1.2.3.4"), None);
-        assert_eq!(parse_version("nightly"), None);
+        assert_eq!(Version::parse("0.0.26"), Some(Version([0, 0, 26])));
+        assert_eq!(Version::parse("v1.2.3"), Some(Version([1, 2, 3])));
+        for text in ["", "1.2", "1.2.3.4", "1.2.+3", "1..3", "vv1.2.3", "nightly"] {
+            assert_eq!(Version::parse(text), None, "{text}");
+        }
+        assert_eq!(Version([0, 0, 26]).to_string(), "0.0.26");
     }
 
     #[test]
     fn reads_the_pinned_toolchain() {
-        assert_eq!(
-            toolchain_field("Workspace {\n    toolchain: \"v0.0.23\"\n}"),
-            Some("0.0.23".into())
-        );
-        assert_eq!(
-            toolchain_field("Package { name: \"a\", toolchain: \"0.0.26\" }"),
-            Some("0.0.26".into())
-        );
-        assert_eq!(
-            toolchain_field("Package {\n    // toolchain: \"1.0.0\"\n    name: \"a\"\n}"),
-            None
-        );
+        assert_eq!(pinned("v0.0.23"), Ok(Some(Version([0, 0, 23]))));
+        let same_line = "Package { name: \"a\", toolchain: \"0.0.26\" }";
+        assert_eq!(pin(same_line), Ok(Some(Version([0, 0, 26]))));
+        let next_line = "Package { toolchain: // ours\n    \"0.0.26\" }";
+        assert_eq!(pin(next_line), Ok(Some(Version([0, 0, 26]))));
+        let comment = "Package {\n    // toolchain: \"1.0.0\"\n    name: \"a\"\n}";
+        assert_eq!(pin(comment), Ok(None));
+    }
+
+    #[test]
+    fn refuses_a_pin_that_is_not_a_version() {
+        for text in [
+            "x/../../../zed/releases/tags/v1.30.2",
+            "../1.2.3",
+            "1.2.3/..",
+            "1.2.3-rc1",
+            "1.2",
+            "",
+        ] {
+            let error = pinned(text).unwrap_err();
+            assert!(error.contains(&format!("\"{text}\"` is not a version number")));
+        }
+    }
+
+    #[test]
+    fn keeps_the_new_toolchain_and_the_newest_other() {
+        let cached = [24, 25, 26].map(|n| (Version([0, 0, n]), format!("blood-0.0.{n}")));
+        assert_eq!(stale(&cached, "blood-0.0.24"), ["blood-0.0.25"]);
+        assert_eq!(stale(&cached, "blood-0.0.26"), ["blood-0.0.24"]);
+        assert!(stale(&cached[..1], "blood-0.0.24").is_empty());
     }
 }

@@ -31,8 +31,7 @@ const SERVER: &[(&str, &str)] = &[
 ];
 
 struct Blood {
-    /// The toolchain downloaded in this session.
-    toolchain: Option<String>,
+    toolchain: toolchain::Downloaded,
     /// The program in use when the shell would not find `blood` by itself.
     off_path: Option<String>,
 }

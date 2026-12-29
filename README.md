@@ -37,7 +37,7 @@ nix run github:jens-hj/zed-blood      # or `nix run .` in a clone
 | Running, testing, building | Clang 16 or newer, and `lld` |
 | Debugging | GDB on Linux. It shows locals and struct fields. macOS uses LLDB, which can step and show the stack but not Blood values. |
 
-The extension looks for `blood` in this order: the `toolchain` setting, `PATH`, `$BLOOD_HOME/bin`, `~/.blood/bin`, and last a download from Blood's GitHub releases. A download follows the `toolchain:` that your manifest asks for.
+The extension looks for `blood` in this order: the `toolchain` setting, `PATH`, `$BLOOD_HOME/bin`, `~/.blood/bin`, and last a download from Blood's GitHub releases. A download follows the `toolchain:` in the manifest of the folder you opened, which has to be a version number such as `0.0.26`.
 
 ## Settings
 

@@ -11,13 +11,13 @@ test('joins compiler errors with lint findings', async () => {
   const s = await open('namespace a\nfn f() {\n    // é\n    let unused = 1\n    bad\n}\n')
   assert.equal(s.init.serverInfo.version, '9')
   const all = await s.diagnostics(d => d.length === 2)
-  assert.deepEqual(all.map(d => [d.code, d.range.start.line, d.range.start.character]).sort(), [['unbound_name', 4, 0], ['unused_binding', 3, 8]])
+  assert.deepEqual(all.map(d => [d.code, d.range.start.line, d.range.start.character]).sort(), [['unbound_name', 4, 0], ['unused_local', 3, 8]])
   assert.equal(all.find(d => d.code === 'unbound_name').message, 'bad is not bound')
   // Lint findings move with edits above them.
   s.seen.length = 0
   s.change([insert(1, 0, '\n\n')])
   const next = await s.diagnostics(d => d.length === 2)
-  assert.equal(next.find(d => d.code === 'unused_binding').range.start.line, 5)
+  assert.equal(next.find(d => d.code === 'unused_local').range.start.line, 5)
 })
 
 test('lint can be turned off', async () => {
@@ -28,13 +28,13 @@ test('lint can be turned off', async () => {
 })
 
 test('the lint fix command rewrites the saved file and refuses an unsaved one', async () => {
-  const s = await open('namespace a\nfn f() { let unused = 1 }\n')
+  const s = await open('namespace a\nfn f() -> u64 { provide { Arena } { 1 } }\n')
   const run = () => s.rpc.request('workspace/executeCommand', { command: 'blood.lintFix', arguments: [s.uri] })
   const [d] = await s.diagnostics(d => d.length === 1)
   const actions = await s.ask('textDocument/codeAction', 1, 13, { range: d.range, context: { diagnostics: [d] } })
-  assert.ok(actions.some(a => a.command?.command === 'blood.lintFix'))
+  assert.deepEqual(actions.filter(a => a.command).map(a => [a.title, a.command.command]), [['Fix all in this file (`blood lint --fix`)', 'blood.lintFix']])
   assert.equal((await run()).error, undefined)
-  assert.match(fs.readFileSync(s.file, 'utf8'), /_unused/)
+  assert.equal(fs.readFileSync(s.file, 'utf8'), 'namespace a\nfn f() -> u64 { { 1 } }\n')
   s.change([insert(0, 0, '// x\n')])
   assert.match((await run()).error.message, /Save the file first/)
 })

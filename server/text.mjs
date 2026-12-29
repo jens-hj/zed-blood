@@ -28,6 +28,9 @@ export class Lines {
   }
 }
 
+/** The text of a file as the editor holds it: Zed keeps line ends apart from the text. */
+export const lf = text => text.replaceAll('\r\n', '\n')
+
 /** Applies `didChange` content changes in order. */
 export function applyChanges(text, changes) {
   for (const c of changes) {

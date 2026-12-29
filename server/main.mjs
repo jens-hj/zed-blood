@@ -6,15 +6,18 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { codeActions } from './actions.mjs'
+import { readText } from './checkouts.mjs'
 import { complete, signatureHelp } from './complete.mjs'
+import { Diagnostics } from './diagnostics.mjs'
 import { format } from './format.mjs'
 import { inlayHints } from './hints.mjs'
 import { Infer } from './infer.mjs'
+import { Linter } from './lint.mjs'
 import * as nav from './navigate.mjs'
-import { Native, run, skillDir } from './native.mjs'
+import { Native, run, skillDir, start } from './native.mjs'
 import { symbolAt } from './resolve.mjs'
 import { Connection } from './rpc.mjs'
-import { applyChanges, lineEdits, Lines } from './text.mjs'
+import { applyChanges, lf, lineEdits, Lines } from './text.mjs'
 import { Workspace } from './workspace.mjs'
 
 const argv = process.argv.slice(2)
@@ -25,10 +28,15 @@ const nativeArgs = dashes >= 0 ? argv.slice(dashes + 1) : ['lsp']
 
 const settings = { lint: true, format: true, inlay_hints: { types: true, arguments: true } }
 const ws = new Workspace({ log: m => log(m, 2) })
-/** Open documents: `{uri, version, text, sent, lint, timer}`, keyed by path. */
+/** Open documents: `{uri, version, text, sent, timer, fixed}`, keyed by path. */
 const docs = new Map()
-/** What the native server last said about each file. */
-const reports = new Map()
+const diagnostics = new Diagnostics((p, list) => editor.notify('textDocument/publishDiagnostics', { uri: uriOf(p), diagnostics: list }))
+const linter = new Linter({
+  start: (args, cwd) => start(bin, args, cwd, 120_000),
+  disk: readText,
+  buffer: p => docs.get(p)?.text ?? null,
+  accept: (p, text, findings, edits) => diagnostics.findings(p, text, findings, edits),
+})
 let native = null
 let root = process.cwd()
 let client = {}
@@ -176,11 +184,13 @@ function configure(options) {
 
 function onDown(reason, retrying) {
   log(`${reason}${retrying ? '; restarting' : ''}`, 1)
+  if (!retrying) diagnostics.clear('native')
   if (!retrying && !exiting) editor.notify('window/showMessage', { type: 1, message: `${reason}. Completion and navigation still work; diagnostics do not.` })
 }
 
-/** Hands a fresh native server every open document. */
+/** Hands a fresh native server every open document. What the last one said is for it to say again. */
 function resync() {
+  diagnostics.clear('native')
   for (const doc of docs.values()) {
     doc.sent = doc.text
     native.notify('textDocument/didOpen', { textDocument: { uri: doc.uri, languageId: 'blood', version: doc.version, text: doc.text } })
@@ -190,6 +200,7 @@ function resync() {
 async function quit(code) {
   if (exiting) return
   exiting = true
+  linter.stop()
   await native?.stop()
   process.exit(code)
 }
@@ -228,12 +239,13 @@ function edited(params) {
   const doc = docs.get(p)
   if (!doc) return
   for (const c of params.contentChanges) {
-    if (c.range) {
-      const table = new Lines(doc.text)
-      shift(doc, table.offset(c.range.start), table.offset(c.range.end), c.text.length)
-    } else doc.lint = []
+    const table = c.range && new Lines(doc.text)
+    const edit = [table?.offset(c.range.start) ?? 0, table?.offset(c.range.end) ?? doc.text.length, c.text]
+    diagnostics.edited(p, ...edit)
+    linter.edited(p, ...edit)
     doc.text = applyChanges(doc.text, [c])
   }
+  if (doc.fixed === doc.text) relint(p, doc)
   doc.version = params.textDocument.version
   clearTimeout(doc.timer)
   doc.timer = setTimeout(() => guard('flush', () => flush(doc)), SEND_DELAY)
@@ -243,25 +255,31 @@ function edited(params) {
 function note(method, params) {
   if (method === 'workspace/didChangeConfiguration') {
     configure(params.settings)
+    if (!settings.lint) {
+      linter.clear()
+      diagnostics.clear('lint')
+    }
     if (client.workspace?.inlayHint?.refreshSupport) editor.request('workspace/inlayHint/refresh')
   } else if (method === 'textDocument/didOpen') {
     const { uri, version, text } = params.textDocument
     const p = pathOf(uri)
-    const doc = { uri, version, text, sent: text, lint: [], timer: null }
+    const doc = { uri, version, text, sent: text, timer: null, fixed: null }
     docs.set(p, doc)
     ws.set(p, text, true)
-    guard('lint', () => ready.then(() => lint(p)))
+    lint(p)
   } else if (method === 'textDocument/didSave') {
     const p = pathOf(params.textDocument.uri)
     const doc = docs.get(p)
     if (doc) flush(doc)
     if (ws.files.get(p)?.manifest) loadLibrary()
-    guard('lint', () => lint(p))
+    lint(p, true)
   } else if (method === 'textDocument/didClose') {
     const p = pathOf(params.textDocument.uri)
     const doc = docs.get(p)
     if (doc) flush(doc)
     docs.delete(p)
+    linter.forget(p)
+    diagnostics.drop(p, 'lint')
     const file = ws.files.get(p)
     if (file) file.open = false
     guard('read', () => ws.read(p))
@@ -294,7 +312,9 @@ async function onDisk(changes) {
   let manifest = false
   for (const c of changes) {
     const p = pathOf(c.uri)
-    if (!p.endsWith('.blood') || docs.has(p)) continue
+    if (!p.endsWith('.blood')) continue
+    if (c.type === 3) diagnostics.drop(p, docs.has(p) ? 'lint' : undefined)
+    if (docs.has(p)) continue
     manifest ||= !!ws.files.get(p)?.manifest
     if (c.type === 3) ws.remove(p)
     else await ws.read(p)
@@ -310,80 +330,19 @@ function onNative(message, rpc) {
     // A request from the native server, for the editor to answer.
     editor.request(message.method, message.params).then(({ result, error }) => rpc.send(error ? { id: message.id, error } : { id: message.id, result: result ?? null }))
   } else if (message.method === 'textDocument/publishDiagnostics') {
-    const p = pathOf(message.params.uri)
-    reports.set(p, message.params.diagnostics.map(tidy))
-    publish(p)
+    diagnostics.native(pathOf(message.params.uri), message.params.diagnostics)
   } else editor.notify(message.method, message.params)
 }
 
-/** `rejected type_mismatch: expected ..` repeats the code the editor shows next to the message. */
-function tidy(d) {
-  let message = d.message.replace(/^rejected [\w-]+: /, '')
-  if (d.code === 'missing_struct_field' && /^[\w, `]+$/.test(message)) message = `missing struct field${message.includes(',') ? 's' : ''}: ${message}`
-  return { ...d, message }
+/** Lints a file that is as it was saved, soon or, after a save, first. */
+function lint(p, urgent) {
+  if (settings.lint && !ws.files.get(p)?.manifest) linter.want(p, urgent)
 }
 
-function publish(p) {
-  const doc = docs.get(p)
-  const out = [...(reports.get(p) ?? [])]
-  if (doc?.lint.length) {
-    const table = new Lines(doc.text)
-    for (const f of doc.lint) {
-      out.push({
-        range: table.range(f.s, f.e), severity: f.severity === 'warning' ? 2 : 4, code: f.rule, source: 'blood lint',
-        message: f.suggestion ? `${f.message}\n${f.suggestion}` : f.message, tags: /^unused|^dead|unreachable/.test(f.rule) ? [1] : undefined,
-        data: { fixable: f.fixable },
-      })
-    }
-  }
-  editor.notify('textDocument/publishDiagnostics', { uri: uriOf(p), diagnostics: out })
-}
-
-/** Moves findings along with an edit, and drops the ones it touches. */
-function shift(doc, s, e, length) {
-  if (!doc.lint.length) return
-  const by = length - (e - s)
-  doc.lint = doc.lint.filter(f => f.e < s || f.s > e || (f.s === e && s !== e)).map(f => (f.s >= e ? { ...f, s: f.s + by, e: f.e + by } : f))
-}
-
-/** Lints one saved file, unless it has errors or unsaved edits. */
-async function lint(p) {
-  const doc = docs.get(p)
-  if (!settings.lint || !doc || ws.files.get(p)?.manifest) return
-  if (doc.linting) {
-    doc.again = true
-    return
-  }
-  doc.linting = true
-  try {
-    do {
-      doc.again = false
-      const text = doc.text
-      const { stdout } = await run(bin, ['lint', '--json', p], path.dirname(p))
-      let findings
-      try {
-        findings = JSON.parse(stdout).findings
-      } catch {
-        findings = []
-      }
-      if (doc.text !== text || docs.get(p) !== doc) break
-      doc.lint = (findings ?? []).map(f => locate(f, p, text)).filter(Boolean)
-      publish(p)
-    } while (doc.again)
-  } finally {
-    doc.linting = false
-  }
-}
-
-/** Gives a finding offsets: its own span, or the name of the definition it is about. */
-function locate(f, p, text) {
-  if (f.span) {
-    const bytes = Buffer.from(text)
-    const s = bytes.toString('utf8', 0, f.span.byte_lo).length
-    return p.endsWith(path.normalize(f.span.file)) ? { ...f, s, e: s + bytes.toString('utf8', f.span.byte_lo, f.span.byte_hi).length } : null
-  }
-  const d = ws.files.get(p)?.decls.find(d => d.q === f.def_name)
-  return d ? { ...f, s: d.ns_, e: d.ne } : null
+/** After a fix, once the editor shows it. */
+function relint(p, doc) {
+  doc.fixed = null
+  lint(p, true)
 }
 
 // Requests
@@ -593,9 +552,19 @@ const HANDLERS = {
     if (params.command !== 'blood.lintFix') return native.request('workspace/executeCommand', params)
     const p = pathOf(params.arguments[0])
     const doc = docs.get(p)
-    if (doc && fs.readFileSync(p, 'utf8') !== doc.text) throw fail('Save the file first: `blood lint --fix` works on the saved one')
-    const { ok, stderr, stdout } = await run(bin, ['lint', '--fix', p], path.dirname(p))
-    if (!ok) throw fail((stderr || stdout).trim().split('\n').at(-1) || '`blood lint --fix` failed')
+    const before = readText(p)
+    if (doc && lf(before ?? '') !== doc.text) throw fail('Save the file first: `blood lint --fix` works on the saved one')
+    const report = await linter.fix(p)
+    if (!report?.findings) throw fail(`\`blood lint --fix\` failed. ${String(report?.diagnostics?.[0] ?? '').split('\n')[0]}`.trim())
+    const after = readText(p)
+    if (after === before) {
+      const n = report.findings.length
+      if (n) editor.notify('window/showMessage', { type: 3, message: `${n} finding${n > 1 ? 's have' : ' has'} no automatic fix.` })
+    } else if (doc) {
+      // The findings are about the text before the fix, so the file is linted again when the editor has read it.
+      doc.fixed = lf(after ?? '')
+      if (doc.text === doc.fixed) relint(p, doc)
+    }
     return null
   },
 }

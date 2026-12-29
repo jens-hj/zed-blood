@@ -19,7 +19,7 @@ export function codeActions(ws, file, s, e, diagnostics) {
     if (edits?.length && !out.some(same)) out.push({ title, edits, kind: 'quickfix', ...extra })
   }
   for (const d of diagnostics) {
-    if (d.fixable) out.push({ title: `Apply the \`${d.code}\` fix (blood lint --fix)`, lintFix: true, kind: 'quickfix', diagnostic: d.raw })
+    if (d.fixable && !out.some(a => a.lintFix)) out.push({ title: 'Fix all in this file (`blood lint --fix`)', lintFix: true, kind: 'quickfix', diagnostic: d.raw })
     const fix = FIX[d.code]
     if (fix) fix({ ws, file, d, text: file.text, infer: new Infer(ws, file), add: (title, edits, extra) => add(title, edits, { diagnostic: d.raw, preferred: true, ...extra }) })
   }

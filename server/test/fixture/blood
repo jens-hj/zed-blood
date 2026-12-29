@@ -1,19 +1,44 @@
 #!/usr/bin/env node
-// Plays the part of the toolchain in main.test.mjs. Logs what it is told to $BLOOD_LOG.
+// Plays the part of the toolchain in the tests. Logs what it is told to $BLOOD_LOG.
 import fs from 'node:fs'
+import path from 'node:path'
+import { rootOf } from '../../checkouts.mjs'
 import { Connection } from '../../rpc.mjs'
 
 const [command, ...args] = process.argv.slice(2)
 const note = x => fs.appendFileSync(process.env.BLOOD_LOG, JSON.stringify(x) + '\n')
 
-if (command === 'lint') {
-  const text = fs.readFileSync(args.at(-1), 'utf8')
-  if (args[0] === '--fix') fs.writeFileSync(args.at(-1), text.replace('unused', '_unused'))
-  else {
-    const at = text.indexOf('unused')
-    const findings = at < 0 ? [] : [{ rule: 'unused_binding', severity: 'warning', message: 'never read', suggestion: 'drop it', fixable: true, span: { file: args.at(-1), byte_lo: Buffer.byteLength(text.slice(0, at)), byte_hi: Buffer.byteLength(text.slice(0, at)) + 6 } }]
-    console.log(JSON.stringify({ findings }))
+/** What the real one finds in this text: recorded, or a span up to the end of the block like those it prints. */
+function lint(file) {
+  const text = fs.readFileSync(file, 'utf8')
+  const name = path.relative(rootOf(file).root, file)
+  const recorded = Object.values(JSON.parse(fs.readFileSync(new URL('../recorded/lint.json', import.meta.url), 'utf8'))).find(r => r.source === text)
+  if (recorded) return recorded.findings.map(f => (f.span ? { ...f, span: { ...f.span, file: name } } : f))
+  const found = (rule, start, end, more) => {
+    const s = text.indexOf(start)
+    const e = text.indexOf('}', s + start.length) + end
+    const byte = at => Buffer.byteLength(text.slice(0, at))
+    return s < 0 ? [] : [{ rule, severity: 'warning', def_name: '', site: { kind: 'expr', id: 0 }, span: { file: name, byte_lo: byte(s), byte_hi: byte(e) }, fixable: false, ...more }]
   }
+  return [
+    ...found('unused_local', 'let unused', 0, { message: 'local binding `unused` is never read', suggestion: 'remove the binding' }),
+    ...found('dead_provide_arena', 'provide { Arena } {', 1, { message: 'dead `provide { Arena }`', severity: 'advice', fixable: true }),
+  ]
+}
+
+if (command === 'lint') {
+  const files = args.filter(a => !a.startsWith('--'))
+  note({ lint: files, at: 'start', pid: process.pid })
+  await new Promise(r => setTimeout(r, +(process.env.BLOOD_LINT_MS ?? 0)))
+  const findings = files.flatMap(lint)
+  const report = { count: findings.length, findings, diagnostics: [] }
+  if (files.some(f => fs.readFileSync(f, 'utf8').includes('REFUSED'))) console.log(JSON.stringify({ stage: 'check', ok: false, diagnostics: ['[check] rejected unbound_name: REFUSED\n --> somewhere'] }))
+  else if (args.includes('--fix') && findings.some(f => f.fixable)) {
+    for (const f of files) fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('provide { Arena } {', '{'))
+    console.log(JSON.stringify({ ok: true, lint: report, sites: 1, written: true }))
+  } else console.log(JSON.stringify(report))
+  note({ lint: files, at: 'end', pid: process.pid })
+  process.exitCode = findings.length ? 1 : 0
 } else if (command === 'show') {
   console.log(`fn ${args.at(-1)}()\n\nAdds an item at the end.`)
 } else if (command === 'lsp') {

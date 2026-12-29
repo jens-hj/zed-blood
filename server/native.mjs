@@ -82,12 +82,16 @@ export class Native {
   }
 }
 
-/** Output of one command, whatever its exit code; '' when it cannot run. */
-export function run(bin, args, cwd, ms = 20_000) {
-  return new Promise(resolve => {
-    execFile(bin, args, { cwd, timeout: ms, maxBuffer: 32 << 20 }, (error, stdout, stderr) => resolve({ ok: !error, stdout, stderr }))
+/** Starts one command. `done` resolves to its output, whatever its exit code; '' when it cannot run or was killed. */
+export function start(bin, args, cwd, ms = 20_000) {
+  let child
+  const done = new Promise(resolve => {
+    child = execFile(bin, args, { cwd, timeout: ms, maxBuffer: 32 << 20 }, (error, stdout, stderr) => resolve({ ok: !error, stdout, stderr }))
   })
+  return { done, kill: () => child.kill() }
 }
+
+export const run = (bin, args, cwd, ms) => start(bin, args, cwd, ms).done
 
 /** Where the toolchain keeps its signature lists, honoring a version the project pins. */
 export function skillDir(bin, pinned) {

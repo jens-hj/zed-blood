@@ -9,7 +9,7 @@
 - **Errors** from the compiler as you type, and `blood lint` findings when you save.
 - **Quick fixes**: extend `needs` or `fails`, add missing arms or fields, correct a misspelled name, convert a number, pass with `mut`, and more. `blood lint --fix` is offered where it applies.
 - **Navigation**: definition, type definition, implementations, references, symbols, outline, and hover for locals and fields too.
-- **Rename** across the workspace. It refuses when it finds a use it cannot place, instead of guessing.
+- **Rename** across the workspace. It refuses when it finds a use it cannot place, or when the new name already means something there, and says where.
 - **Inlay hints** for types and argument names, and signature help.
 - **Formatting**: indentation, trailing space and blank lines. What is inside a line stays as you wrote it.
 - **Run buttons** next to `main`, tests, props and benchmarks. Each runs exactly the item beside it, by its full name. Without a namespace, or with a `$`, a backtick or an escape in a test's title, the whole file runs instead. The other `blood` commands are tasks.

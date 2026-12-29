@@ -1,6 +1,7 @@
+import { collision } from './collide.mjs'
 import { KEYWORDS, identifiers } from './lexer.mjs'
 import { Infer } from './infer.mjs'
-import { keyOf, Point, symbolAt, symbolOf } from './resolve.mjs'
+import { enclosing, keyOf, Point, symbolAt, symbolOf } from './resolve.mjs'
 import { block, signature, typeText } from './render.mjs'
 
 const word = /^(r#)?[A-Za-z_]\w*$/
@@ -109,11 +110,18 @@ export function references(ws, file, sym) {
   if (!key) return { sure, unsure }
   const name = sym.name.replace(/^r#/, '')
   const local = sym.kind === 'local' && !sym.local.param
-  for (const f of sym.kind === 'local' ? [ws.files.get(file.path) ?? file] : ws.files.values()) {
+  // A parameter is seen from outside only where a call names it: `f(count: 1)`.
+  const home = sym.kind === 'param' ? sym.decl.file : sym.kind === 'local' ? file.path : null
+  const fn = sym.kind === 'param' ? sym.decl : sym.local?.param ? file.decls.find(d => d.params.some(p => p.s === sym.local.s)) : null
+  const named = home && new RegExp(`\\b${name}\\s*:`)
+  for (const f of local ? [ws.files.get(file.path) ?? file] : ws.files.values()) {
     if (f.manifest || !f.text.includes(name)) continue
+    const outside = home && f.path !== home
+    if (outside && !named.test(f.text)) continue
     const within = local ? new Infer(ws, f).declAt(sym.local.s) : null
     for (const t of identifiers(f.all)) {
       if (t.t !== name && t.t !== 'r#' + name) continue
+      if (outside && !/^\s*:/.test(f.text.slice(t.e, t.e + 20))) continue
       if (within && (t.s < within.s || t.e > within.e)) continue
       const p = new Point(ws, f, t.s + 1)
       if (p.inString) continue
@@ -123,16 +131,21 @@ export function references(ws, file, sym) {
       else if (s && (s.kind === 'field' || s.kind === 'local') && s.local && s.field && keyOf({ ...s, kind: s.kind === 'field' ? 'local' : 'field' }, f) === key) {
         // `Line { id }`: one word, two meanings.
         sure.push({ path: f.path, s: t.s, e: t.e, sym: s, shorthand: true })
-      } else if (!s && !KEYWORDS.has(t.t) && plausible(p, i, sym)) unsure.push({ path: f.path, s: t.s, e: t.e })
+      } else if (!s && !KEYWORDS.has(t.t) && plausible(p, i, sym, fn)) unsure.push({ path: f.path, s: t.s, e: t.e })
     }
   }
   return { sure, unsure }
 }
 
-/** Whether an unplaced name could still be the symbol, judging by what stands before it. */
-function plausible(p, i, sym) {
+/** Whether an unplaced name could still be the symbol, judging by what stands around it. `fn` is whose parameter it is. */
+function plausible(p, i, sym, fn) {
   const dotted = p.ts[i - 1]?.t === '.'
-  if (sym.kind === 'local' || sym.kind === 'param') return !dotted
+  if (sym.kind === 'local' || sym.kind === 'param') {
+    if (p.ts[i + 1]?.t !== ':') return !dotted && (!fn || (p.file.path === fn.file && fn.s <= p.ts[i].s && p.ts[i].e <= fn.e))
+    // A field, unless it is an argument by name.
+    const b = enclosing(p.ts, i)
+    return !!fn && b > 0 && p.ts[b].t === '(' && p.ts[b - 1].t === fn.short
+  }
   if (sym.kind === 'field') return dotted || p.ts[i + 1]?.t === ':' || p.ts[i - 1]?.t === '{' || p.ts[i - 1]?.t === ','
   if (sym.kind === 'variant') return true
   return true
@@ -143,11 +156,9 @@ export function rename(ws, file, sym, to, found) {
   if (!word.test(to) || (KEYWORDS.has(to) && !to.startsWith('r#'))) return { error: `\`${to}\` is not a valid name` }
   const refusal = renamable(sym)
   if (refusal) return { error: refusal }
+  const where = ({ path, s }) => `${path.split(/[\\/]/).at(-1)}:${ws.files.get(path).text.slice(0, s).split('\n').length}`
   if (found.unsure.length) {
-    const u = found.unsure[0]
-    const f = ws.files.get(u.path)
-    const line = f.text.slice(0, u.s).split('\n').length
-    return { error: `Cannot rename safely: \`${sym.name}\` at ${u.path.split('/').at(-1)}:${line}${found.unsure.length > 1 ? ` and ${found.unsure.length - 1} more` : ''} may or may not be the same thing` }
+    return { error: `Cannot rename safely: \`${sym.name}\` at ${where(found.unsure[0])}${found.unsure.length > 1 ? ` and ${found.unsure.length - 1} more` : ''} may or may not be the same thing` }
   }
   const edits = new Map()
   for (const r of found.sure) {
@@ -159,7 +170,21 @@ export function rename(ws, file, sym, to, found) {
     const text = !both ? to : sym.kind === 'local' ? `${old}: ${to}` : `${to}: ${old}`
     if (!list.some(e => e[0] === r.s)) list.push([r.s, r.e, text])
   }
+  const clash = collision(ws, file, sym, to, edits, found.sure)
+  if (clash?.taken) return { error: `\`${to}\` already exists here (${where(clash)})` }
+  if (clash) return { error: `Cannot rename safely: \`${sym.name}\` at ${where(clash)} would not be found as \`${to}\`` }
+  if (sym.kind === 'decl') entries(ws, sym.decl, to, edits)
   return { edits }
+}
+
+/** Manifests name the function that `blood run` starts by its full name. */
+function entries(ws, d, to, edits) {
+  for (const f of ws.files.values()) {
+    if (!f.manifest) continue
+    f.ts.forEach((t, i) => {
+      if (t.k === 'str' && f.ts[i - 1]?.t === ':' && f.ts[i - 2]?.t === 'entry' && t.t.slice(1, -1) === d.q) edits.set(f.path, [[t.s + 1, t.e - 1, d.owner ? `${d.owner}.${to}` : to]])
+    })
+  }
 }
 
 export function renamable(sym) {
@@ -167,6 +192,7 @@ export function renamable(sym) {
   const d = sym.decl ?? sym.owner
   if (d?.std) return `\`${sym.name}\` belongs to the standard library`
   if (d?.generated) return `\`${sym.name}\` is generated by \`@derive\``
+  if (d?.kind === 'fn' && d.name === 'main' && !d.params.length) return '`main` is what `blood run` starts and cannot have another name'
   if (sym.kind === 'namespace') return 'Renaming a namespace is not supported'
   if (sym.kind === 'builtin') return `\`${sym.name}\` cannot be renamed`
   return ''

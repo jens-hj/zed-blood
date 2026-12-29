@@ -17,6 +17,7 @@ use zed_extension_api::{
 const SERVER: &[(&str, &str)] = &[
     ("actions.mjs", include_str!("../server/actions.mjs")),
     ("checkouts.mjs", include_str!("../server/checkouts.mjs")),
+    ("collide.mjs", include_str!("../server/collide.mjs")),
     ("complete.mjs", include_str!("../server/complete.mjs")),
     ("diagnostics.mjs", include_str!("../server/diagnostics.mjs")),
     ("format.mjs", include_str!("../server/format.mjs")),

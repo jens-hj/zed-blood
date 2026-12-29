@@ -148,11 +148,14 @@ pub fn Code.comma(c: Code, from: u64, end: u64) -> u64 {
     i
 }
 
+/// The longest chain to follow.
+const MAX_LINKS: u64 = 1000
+
 /// Walks back from `end` over one postfix chain: `a.b(c)[d]?.e`.
 pub fn Code.chain_start(c: Code, end: u64) -> u64 {
     // The token looked at is the one before `i`.
     let i = end
-    loop {
+    for _ in 0..MAX_LINKS {
         if i == 0 || i > c.ts.len() { return i }
         let t = c.ts[i - 1]
         if t.word is .Question {
@@ -178,6 +181,7 @@ pub fn Code.chain_start(c: Code, end: u64) -> u64 {
             return i - 1
         }
     }
+    i
 }
 
 /// Whether the bracket at `j`, which `shut` closes, carries on what stands before it.

@@ -93,9 +93,8 @@ priv fn in_hole(text: str, t: Token, at: u64, inner: [Token]) -> bool {
                     if depth == 0 { break }
                     depth -= 1
                 } else if b[j] == '"' {
-                    for x in inner {
-                        if x.kind is .Text && x.s == j && x.e > j { j = x.e - 1 }
-                    }
+                    let k = std.slice.partition_point(inner) { x => x.s < j }
+                    if k < inner.len() && inner[k].kind is .Text && inner[k].s == j && inner[k].e > j { j = inner[k].e - 1 }
                 }
                 j += 1
             }
@@ -199,7 +198,14 @@ priv fn Code.operand(c: Code, end: u64, mut cx: Context) -> Type { c.expr(c.chai
 
 /// The type that the place starting at token `i` wants, when the code around it says so.
 pub fn Code.expected(c: Code, i: u64, mut cx: Context) -> Type {
-    if i == 0 || i > c.ts.len() { return Type.unknown() }
+    if i == 0 || i > c.ts.len() || cx.depth > MAX_NESTED { return Type.unknown() }
+    cx.depth += 1
+    let ty = c.wanted_at(i, mut cx)
+    cx.depth -= 1
+    ty
+}
+
+priv fn Code.wanted_at(c: Code, i: u64, mut cx: Context) -> Type {
     let before = c.ts[i - 1]
     let b = enclosing(c.ts, i)
     if before.kind is .Mark {

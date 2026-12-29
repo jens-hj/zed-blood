@@ -308,6 +308,9 @@ pub fn skip(tokens: [Token], from: u64, end: u64) -> u64 {
 /// Index just past the token at `i`, or past its partner when it opens a bracket.
 pub fn step(tokens: [Token], i: u64, end: u64) -> u64 { if word_at(tokens, i).opens() { skip(tokens, i, end) } else { i + 1 } }
 
+/// The deepest type to look for the end of.
+const MAX_ANGLES: u64 = 100
+
 /// Index just past the `>` matching the `<` at `i`, or nothing when this is a comparison. `bounds` admits `T: Trait`.
 pub fn skip_angles(tokens: [Token], from: u64, end: u64, bounds: bool) -> Option<u64> {
     let i = from
@@ -315,7 +318,10 @@ pub fn skip_angles(tokens: [Token], from: u64, end: u64, bounds: bool) -> Option
     while i < end && i < tokens.len() {
         let t = tokens[i]
         match t.word {
-            .Less => depth += 1
+            .Less => {
+                depth += 1
+                if depth > MAX_ANGLES { return .None }
+            }
             .Greater => {
                 if depth <= 1 { return .Some(i + 1) }
                 depth -= 1

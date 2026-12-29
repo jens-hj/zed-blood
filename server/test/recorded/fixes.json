@@ -670,5 +670,303 @@
         "compiles": true
       }
     }
+  },
+  "cc1": {
+    "source": "namespace cc1\n\npub fn f() -> Vec<u64> { Vec::new() }\n",
+    "code": "syntax_error",
+    "message": "a path uses dots: `Vec.new`",
+    "at": [
+      43,
+      43
+    ],
+    "fixes": {
+      "Change to `Vec.new`": {
+        "text": "namespace cc1\n\npub fn f() -> Vec<u64> { Vec.new() }\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "cc2": {
+    "source": "namespace cc2\n\npub fn f(s: str) -> str { std::text::trim(s) }\n",
+    "code": "syntax_error",
+    "message": "a path uses dots: `std.text.trim`",
+    "at": [
+      44,
+      44
+    ],
+    "fixes": {
+      "Change to `std.text.trim`": {
+        "text": "namespace cc2\n\npub fn f(s: str) -> str { std.text.trim(s) }\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "cc3": {
+    "source": "namespace cc3\n\npub enum C { A, B }\npub fn f() -> C { C::A }\n",
+    "code": "syntax_error",
+    "message": "a path uses dots: `C.A`",
+    "at": [
+      54,
+      54
+    ],
+    "fixes": {
+      "Change to `C.A`": {
+        "text": "namespace cc3\n\npub enum C { A, B }\npub fn f() -> C { C.A }\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "cc4": {
+    "source": "namespace cc4\n\npub fn f(x: std::sys::IoError) -> u64 { 1 }\n",
+    "code": "syntax_error",
+    "message": "a path uses dots: `std.sys.IoError`",
+    "at": [
+      30,
+      30
+    ],
+    "fixes": {
+      "Change to `std.sys.IoError`": {
+        "text": "namespace cc4\n\npub fn f(x: std.sys.IoError) -> u64 { 1 }\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "cc5": {
+    "source": "namespace cc5\n\npub struct St { n: u64 }\npub fn St.new() -> St { St { n: 1 } }\npub fn f() -> u64 { St::new().n }\n",
+    "code": "syntax_error",
+    "message": "a path uses dots: `St.new`",
+    "at": [
+      100,
+      100
+    ],
+    "fixes": {
+      "Change to `St.new`": {
+        "text": "namespace cc5\n\npub struct St { n: u64 }\npub fn St.new() -> St { St { n: 1 } }\npub fn f() -> u64 { St.new().n }\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "cc6": {
+    "source": "namespace cc6\n\npub fn f() { let x: Vec::<u64> = [] }\n",
+    "code": "syntax_error",
+    "message": "type arguments follow the name directly: `Vec<u64>()`",
+    "at": [
+      38,
+      39
+    ],
+    "fixes": {
+      "Change to `Vec<u64>`": {
+        "text": "namespace cc6\n\npub fn f() { let x: Vec<u64> = [] }\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "cc7": {
+    "source": "namespace cc7\n\npub fn f() -> Vec<u64> { Vec::<u64>::new() }\n",
+    "code": "syntax_error",
+    "message": "a path uses dots, and type arguments come last: `Vec.new<u64>()`",
+    "at": [
+      50,
+      50
+    ],
+    "fixes": {
+      "Change to `Vec.new<u64>`": {
+        "text": "namespace cc7\n\npub fn f() -> Vec<u64> { Vec.new<u64>() }\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "len1": {
+    "source": "namespace len1\n\npub fn f(v: Vec<u64>) -> u64 { v.len }\n",
+    "code": "unknown_field",
+    "message": "no `len` field on this type: use one of the type's fields, or call the length method `x.len()`\nhint: no `len` field on this type: use one of the type's fields, or call the length method `x.len()`. `len` and `is_empty` are methods: write `v.len()` (on `str`, `[T]`, `[T; N]`, `Vec<T>`, `Map<K, V>`, `Set<T>` and `std.bytes.Bytes`) and `v.is_empty()`, and use `v.cap()` only where the collection declares it",
+    "at": [
+      47,
+      52
+    ],
+    "fixes": {
+      "Call `len()`": {
+        "text": "namespace len1\n\npub fn f(v: Vec<u64>) -> u64 { v.len() }\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "len2": {
+    "source": "namespace len2\n\npub fn f(v: Vec<u64>) -> bool { v.is_empty }\n",
+    "code": "unknown_field",
+    "message": "no `is_empty` field on std.Vec: it has `items`\nhint: no `is_empty` field on std.Vec: it has `items`. `len` and `is_empty` are methods: write `v.len()` (on `str`, `[T]`, `[T; N]`, `Vec<T>`, `Map<K, V>`, `Set<T>` and `std.bytes.Bytes`) and `v.is_empty()`, and use `v.cap()` only where the collection declares it",
+    "at": [
+      48,
+      58
+    ],
+    "fixes": {
+      "Call `is_empty()`": {
+        "text": "namespace len2\n\npub fn f(v: Vec<u64>) -> bool { v.is_empty() }\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "len3": {
+    "source": "namespace len3\n\npub struct St { n: u64 }\npub fn St.twice(s: St) -> u64 { s.n * 2 }\npub fn f(s: St) -> u64 { s.twice }\n",
+    "code": "unknown_field",
+    "message": "no `twice` field on len3.St: it has `n`",
+    "at": [
+      108,
+      115
+    ],
+    "fixes": {
+      "Call `twice()`": {
+        "text": "namespace len3\n\npub struct St { n: u64 }\npub fn St.twice(s: St) -> u64 { s.n * 2 }\npub fn f(s: St) -> u64 { s.twice() }\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "len4": {
+    "source": "namespace len4\n\npub fn f(v: Vec<u64>) -> bool { v.len > 3 }\n",
+    "code": "unknown_field",
+    "message": "no `len` field on this type: use one of the type's fields, or call the length method `x.len()`\nhint: no `len` field on this type: use one of the type's fields, or call the length method `x.len()`. `len` and `is_empty` are methods: write `v.len()` (on `str`, `[T]`, `[T; N]`, `Vec<T>`, `Map<K, V>`, `Set<T>` and `std.bytes.Bytes`) and `v.is_empty()`, and use `v.cap()` only where the collection declares it",
+    "at": [
+      48,
+      53
+    ],
+    "fixes": {
+      "Call `len()`": {
+        "text": "namespace len4\n\npub fn f(v: Vec<u64>) -> bool { v.len() > 3 }\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "len5": {
+    "source": "namespace len5\n\npub fn f(v: Vec<u64>, i: u64) -> bool { i < v.len }\n",
+    "code": "unknown_field",
+    "message": "no `len` field on this type: use one of the type's fields, or call the length method `x.len()`\nhint: no `len` field on this type: use one of the type's fields, or call the length method `x.len()`. `len` and `is_empty` are methods: write `v.len()` (on `str`, `[T]`, `[T; N]`, `Vec<T>`, `Map<K, V>`, `Set<T>` and `std.bytes.Bytes`) and `v.is_empty()`, and use `v.cap()` only where the collection declares it",
+    "at": [
+      60,
+      65
+    ],
+    "fixes": {
+      "Call `len()`": {
+        "text": "namespace len5\n\npub fn f(v: Vec<u64>, i: u64) -> bool { i < v.len() }\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "len8": {
+    "source": "namespace len8\n\npub fn f(v: Vec<u64>) -> u64 { v.get }\n",
+    "code": "unknown_field",
+    "message": "no `get` field on std.Vec: it has `items`",
+    "at": [
+      47,
+      52
+    ],
+    "fixes": {}
+  },
+  "len9": {
+    "source": "namespace len9\n\npub fn f(v: Vec<Vec<u64>>) -> u64 { v[0].len }\n",
+    "code": "unknown_field",
+    "message": "no `len` field on this type: use one of the type's fields, or call the length method `x.len()`\nhint: no `len` field on this type: use one of the type's fields, or call the length method `x.len()`. `len` and `is_empty` are methods: write `v.len()` (on `str`, `[T]`, `[T; N]`, `Vec<T>`, `Map<K, V>`, `Set<T>` and `std.bytes.Bytes`) and `v.is_empty()`, and use `v.cap()` only where the collection declares it",
+    "at": [
+      52,
+      60
+    ],
+    "fixes": {
+      "Call `len()`": {
+        "text": "namespace len9\n\npub fn f(v: Vec<Vec<u64>>) -> u64 { v[0].len() }\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "cc8": {
+    "source": "namespace cc8\n\npub fn f() -> Vec<u64> { Vec<u64>::new() }\n",
+    "code": "syntax_error",
+    "message": "a path uses dots, and type arguments come last: `Vec.new<u64>()`",
+    "at": [
+      48,
+      48
+    ],
+    "fixes": {
+      "Change to `Vec.new<u64>`": {
+        "text": "namespace cc8\n\npub fn f() -> Vec<u64> { Vec.new<u64>() }\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "cc9": {
+    "source": "namespace cc9\n\npub fn f(s: str) -> str { \"a ${std::text::trim(s)}\" }\n",
+    "code": "syntax_error",
+    "message": "a path uses dots: `std.text.trim`",
+    "at": [
+      49,
+      49
+    ],
+    "fixes": {
+      "Change to `std.text.trim`": {
+        "text": "namespace cc9\n\npub fn f(s: str) -> str { \"a ${std.text.trim(s)}\" }\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "len10": {
+    "source": "namespace len10\n\npub struct St { n: u64 }\npub fn St.twice(s: St) -> u64 { s.n * 2 }\npub fn f(s: St) -> str { \"n ${s.twice}\" }\n",
+    "code": "unknown_field",
+    "message": "no `twice` field on len10.St: it has `n`",
+    "at": [
+      114,
+      121
+    ],
+    "fixes": {
+      "Call `twice()`": {
+        "text": "namespace len10\n\npub struct St { n: u64 }\npub fn St.twice(s: St) -> u64 { s.n * 2 }\npub fn f(s: St) -> str { \"n ${s.twice()}\" }\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "cc10": {
+    "source": "namespace cc10\n\npub fn f(n: u64) -> bool { n > std::u64::MAX }\n",
+    "code": "syntax_error",
+    "message": "a path uses dots: `std.u64.MAX`",
+    "at": [
+      50,
+      50
+    ],
+    "fixes": {
+      "Change to `std.u64.MAX`": {
+        "text": "namespace cc10\n\npub fn f(n: u64) -> bool { n > std.u64.MAX }\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "cc11": {
+    "source": "namespace cc11\n\npub fn f(n: u64) -> bool { n < std::u64::MAX }\n",
+    "code": "syntax_error",
+    "message": "a path uses dots: `std.u64.MAX`",
+    "at": [
+      50,
+      50
+    ],
+    "fixes": {
+      "Change to `std.u64.MAX`": {
+        "text": "namespace cc11\n\npub fn f(n: u64) -> bool { n < std.u64.MAX }\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
   }
 }

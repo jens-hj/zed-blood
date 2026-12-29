@@ -1,5 +1,5 @@
 // Quick fixes for the compiler's diagnostics, and a few edits offered wherever they apply.
-import { skip } from './lexer.mjs'
+import { skip, skipAngles } from './lexer.mjs'
 import { Infer } from './infer.mjs'
 import { known, parseType, show } from './syntax.mjs'
 import { enclosing, enums, literalAt, Point, visible, wanted } from './resolve.mjs'
@@ -106,11 +106,19 @@ const FIX = {
     for (const [p, n] of all) add(`Use \`${p}\``, [[at, at + start(n).length, hole && /\W/.test(p) ? `{${p}}` : p]], { preferred: all.length === 1 })
   },
 
-  unknown_field({ d, text, add }) {
+  unknown_field({ ws, file, d, text, add }) {
     const [wrong] = ticks(d.message)
     const right = /did you mean `([^`]+)`/.exec(d.message)?.[1]
     const at = text.lastIndexOf(wrong, d.e)
-    if (right && at >= d.s) add(`Change to \`${right}\``, [[at, at + wrong.length, right]])
+    if (at < d.s) return
+    if (right) add(`Change to \`${right}\``, [[at, at + wrong.length, right]])
+    // `v.len` for `v.len()`
+    const p = new Point(ws, file, at + 1)
+    const i = p.name()
+    const type = i > 1 ? p.infer.expr(p.infer.chainStart(i + 1), i - 1, p.cx).type : null
+    const method = type && ws.methods(type, p.cx).find(m => m.short === wrong)
+    const called = method ? method.params.slice(1).every(q => q.hasDefault) : new RegExp(`\\b[xv]\\.${wrong}\\(\\)`).test(d.message)
+    if (called) add(`Call \`${wrong}()\``, [[at + wrong.length, at + wrong.length, '()']])
   },
 
   dot_call({ ws, file, d, text, add }) {
@@ -140,7 +148,7 @@ const FIX = {
     if (m && text.slice(d.s, d.e) === m[1]) add(`Change to \`${m[2]}\``, [[d.s, d.e, m[2]]])
   },
 
-  syntax_error({ d, text, infer, add }) {
+  syntax_error({ ws, file, d, text, infer, add }) {
     const cast = /no `as` cast operator; use `(\.\w+\(\))`/.exec(d.message)?.[1]
     if (cast) {
       const { ts } = infer
@@ -152,6 +160,12 @@ const FIX = {
       const all = sumStart(infer, from)
       add(`Convert with \`${cast}\``, [[s, e, cast]], { preferred: all === from })
       if (all < from) add(`Convert all of it with \`${cast}\``, [[ts[all].s, ts[all].s, '('], [s, e, ')' + cast]], { preferred: false })
+      return
+    }
+    if (/^a path uses dots|^type arguments follow the name directly/.test(d.message)) {
+      const { ts, i } = new Point(ws, file, d.s + 1)
+      const path = ts[i]?.t === '::' ? dotted(ts, i, text) : null
+      if (path) add(`Change to \`${path.text}\``, [[path.s, path.e, path.text]])
       return
     }
     const raw = /use `(r#\w+)` to name it/.exec(d.message)?.[1]
@@ -203,6 +217,32 @@ function insertInList(text, close, names) {
 function near(ws, q, ns) {
   const d = ws.tables().byQ.get(q)
   return d ? spelled(ws, d, ns) : q
+}
+
+/** The path around the `::` at token `i` as Blood writes it: `Vec::<u64>::new` is `Vec.new<u64>`. */
+function dotted(ts, i, text) {
+  const joint = t => t?.k === 'p' && (t.t === '::' || t.t === '.')
+  let from = i
+  for (let depth = 0; from > 0; from--) {
+    const [t, next] = [ts[from - 1], ts[from]]
+    if (t.t === '>' && (depth || joint(next))) depth++
+    else if (t.t === '<' && depth) depth--
+    else if (!depth && !(t.k === 'id' ? joint(next) || next.t === '<' : joint(t))) break
+  }
+  const names = []
+  let args = ''
+  let j = from
+  for (;;) {
+    if (ts[j]?.k === 'id') names.push(ts[j++].t)
+    const close = ts[j]?.t === '<' && ts[j].s === ts[j - 1].e ? skipAngles(ts, j) : -1
+    if (close > 0) {
+      args = text.slice(ts[j].s, ts[close - 1].e)
+      j = close
+    }
+    if (!joint(ts[j]) || !(ts[j + 1]?.k === 'id' || ts[j + 1]?.t === '<')) break
+    j++
+  }
+  return names.length ? { s: ts[from].s, e: ts[j - 1].e, text: names.join('.') + args } : null
 }
 
 /** Where the arithmetic whose last operand starts at token `i` begins: `n * m + k` at its `n`. */

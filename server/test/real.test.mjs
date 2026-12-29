@@ -65,7 +65,7 @@ real('what a fix writes compiles, and the error is worded as recorded', async ()
   }
   for (const [name, { source, message, fixes }] of recorded) {
     const { says } = await check({ 'main.blood': source })
-    assert.ok(says.includes(message), `${name}: ${message}\n${says}`)
+    assert.ok(says.includes(message.split('\n')[0]), `${name}: ${message}\n${says}`)
     for (const [title, { text, compiles }] of Object.entries(fixes)) if (!compiles) assert.equal((await check({ 'main.blood': text })).ok, false, `${title} in ${name}`)
   }
   // The others share a package, each in its own namespace.

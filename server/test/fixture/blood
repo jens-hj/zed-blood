@@ -52,6 +52,8 @@ if (command === 'lint') {
     if (text === undefined) return
     note({ method: m.method, text })
     if (text.includes('CRASH')) process.exit(3)
+    // Deaf to everything but a signal, like the real one in the middle of a large project.
+    if (text.includes('BUSY')) for (;;);
     const line = text.split('\n').findIndex(l => l.includes('bad'))
     editor.notify('textDocument/publishDiagnostics', {
       uri: m.params.textDocument.uri,

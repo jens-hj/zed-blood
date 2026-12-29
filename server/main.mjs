@@ -55,6 +55,7 @@ const editor = new Connection(process.stdin, process.stdout, message => {
   )
 })
 process.stdin.on('end', () => quit(1))
+for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => quit(1))
 
 /** Runs what nobody waits for an answer from: a failure is logged, and ends there. */
 function guard(what, run) {
@@ -634,7 +635,12 @@ function workspaceEdit(edits) {
 
 async function onRequest(method, params) {
   if (method === 'initialize') return initialize(params)
-  if (method === 'shutdown') return null
+  if (method === 'shutdown') {
+    // Not left for `exit`: the editor may end this process right after it.
+    linter.stop()
+    await native?.stop()
+    return null
+  }
   if (HANDLERS[method]) return HANDLERS[method](params)
   const doc = params.textDocument && docs.get(pathOf(params.textDocument.uri))
   if (doc) flush(doc)

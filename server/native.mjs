@@ -75,10 +75,14 @@ export class Native {
     const { child } = this
     if (!child) return
     if (this.up) {
-      await Promise.race([this.rpc.request('shutdown', null), new Promise(r => setTimeout(r, 1000))])
+      const gone = new Promise(r => child.on('exit', r))
+      const soon = ms => new Promise(r => setTimeout(r, ms))
+      await Promise.race([this.rpc.request('shutdown', null), gone, soon(1000)])
       this.rpc.notify('exit')
+      await Promise.race([gone, soon(300)])
     }
-    setTimeout(() => child.kill(), 300).unref()
+    // Busy with a large project, it hears neither, and would go on without anybody to report to.
+    child.kill()
   }
 }
 

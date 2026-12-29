@@ -109,6 +109,26 @@ test('leaves with the editor and takes the native server along', async () => {
   assert.throws(() => process.kill(start, 0))
 })
 
+test('takes a busy native server along, however the editor ends it', async () => {
+  for (const end of [s => s.rpc.request('shutdown', null).then(() => s.child.kill('SIGKILL')), s => s.rpc.notify('exit'), s => s.child.stdin.end(), s => s.child.kill()]) {
+    const s = await open('namespace a\n// BUSY\n')
+    while (!s.heard().some(x => x.text)) await sleep(20)
+    end(s)
+    await s.exited
+    await sleep(200)
+    const { start } = s.heard().find(x => x.start)
+    const left = (() => {
+      try {
+        return process.kill(start, 0)
+      } catch {
+        return false
+      }
+    })()
+    if (left) process.kill(start, 'SIGKILL')
+    assert.ok(!left, `${end} leaves it running`)
+  }
+})
+
 test('applies ranged changes the way the editor counts them', () => {
   assert.equal(applyChanges('a😀b\nc', [insert(0, 3, 'x'), insert(1, 1, '\n')]), 'a😀xb\nc\n')
 })

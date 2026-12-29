@@ -1,0 +1,254 @@
+namespace server.checkouts_tests
+
+const PACKAGE: str = "Package { name: \"p\" }"
+
+/// Of a file that is only there.
+const CODE: str = "namespace x\n"
+
+priv fn workspace(members: [str]) -> str { "/// The members.\nWorkspace {\n    members: ${server.json_strs(members)}\n}\n" }
+
+priv fn package(name: str, more: str) -> str { "Package {\n    name: \"$name\"\n$more}\n" }
+
+/// Writes files, each with the directories above it.
+priv fn place(files: [(str, str)]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for (path, text) in files {
+        std.sys.Fs.make_dir_all(server.dir_of(path))?
+        std.sys.write_text(path, text)?
+    }
+}
+
+priv fn root(path: str) -> str needs { std.sys.Fs } {
+    let roots = server.Roots.new()
+    let r = roots.of(path)
+    let kind = match r.kind {
+        .Workspace => "workspace"
+        .Package => "package"
+        .Loose => "loose"
+    }
+    "$kind ${r.dir}"
+}
+
+test "a file belongs to the checkout the compiler would load it in" {
+    provide { std.sys.MemFs } {
+        place([("/w/workspace.blood", workspace(["app", "./lib/", "apps/*", "pkg/**"]))])?
+        for d in ["app", "lib", "apps/x", "apps/x/y", "pkg/a/b", "pkg/.c", "other"] { place([("/w/$d/package.blood", PACKAGE)])? }
+        assert root("/w/app/src/main.blood") == "workspace /w"
+        assert root("/w/lib/main.blood") == "workspace /w"
+        assert root("/w/apps/x/main.blood") == "workspace /w"
+        assert root("/w/apps/x/y/main.blood") == "package /w/apps/x/y"
+        assert root("/w/pkg/a/b/main.blood") == "workspace /w"
+        assert root("/w/pkg/.c/main.blood") == "package /w/pkg/.c"
+        assert root("/w/other/main.blood") == "package /w/other"
+        assert root("/w/tools/main.blood") == "workspace /w"
+    }
+}
+
+test "the nearest manifest counts" {
+    provide { std.sys.MemFs } {
+        place([("/a/package.blood", PACKAGE), ("/a/b/package.blood", PACKAGE), ("/w/workspace.blood", workspace(["**"]))])?
+        place([("/w/v/workspace.blood", workspace(["*"])), ("/w/v/p/package.blood", PACKAGE)])?
+        assert root("/a/b/c/x.blood") == "package /a/b"
+        assert root("/a/x.blood") == "package /a"
+        assert root("/w/v/p/x.blood") == "workspace /w/v"
+        assert root("/w/workspace.blood") == "workspace /w"
+    }
+}
+
+test "a module called workspace.blood is no manifest, and a file without one stands alone" {
+    provide { std.sys.MemFs } {
+        place([("/a/package.blood", PACKAGE), ("/a/x/workspace.blood", "namespace a.workspace\n")])?
+        assert root("/a/x/y.blood") == "package /a"
+        assert root("/tmp/x.blood") == "loose /tmp"
+    }
+}
+
+/// Does all the work there is, on this thread. Gives the files in the order they were read.
+priv fn settle(mut cs: server.Checkouts) -> Vec<str> needs { std.sys.Fs } {
+    let order: Vec<str> = []
+    while cs.next_work(0) is .Some(work) {
+        if work is .Read { paths, .. } { order.append_cloned(paths) }
+        let _ = cs.take(server.do_work(move work))
+    }
+    order
+}
+
+priv fn paths_of(c: server.Checkout) -> Vec<str> {
+    let out = [f.path.clone() for f in c.ws.files if !f.library && !f.path.is_empty() && !server.is_manifest(f.path)]
+    out.sort()
+    out
+}
+
+priv fn started() -> server.Checkouts { server.Checkouts.new("/blood/bin/blood", "/blood") }
+
+test "a program holds the files the compiler reads" {
+    provide { std.sys.MemFs } {
+        let files = [
+            ("/p/workspace.blood", workspace(["one", "some/*", "deep/**", "../out"])), ("/p/stray.blood", CODE),
+            ("/p/one/package.blood", package("one", "    src: \"src\"\n")), ("/p/one/src/a.blood", CODE), ("/p/one/src/target/b.blood", CODE),
+            ("/p/one/not.blood", CODE), ("/p/one/src/.c/c.blood", CODE), ("/p/one/src/inner/package.blood", package("inner", "")),
+            ("/p/one/src/inner/d.blood", CODE), ("/p/one/src/ws/workspace.blood", workspace([])), ("/p/one/src/ws/e.blood", CODE),
+            ("/p/one/src/mod/workspace.blood", CODE), ("/p/one/src/mod/f.blood", CODE), ("/p/some/p/package.blood", package("p", "")),
+            ("/p/some/p/g.blood", CODE), ("/p/some/p/q/package.blood", package("q", "")), ("/p/some/p/q/h.blood", CODE), ("/p/some/i.blood", CODE),
+            ("/p/deep/a/b/package.blood", package("b", "")), ("/p/deep/a/b/j.blood", CODE), ("/p/deep/a/b/c/package.blood", package("c", "")),
+            ("/p/deep/a/b/c/k.blood", CODE),
+        ]
+        place(files)?
+        let cs = started()
+        let i = cs.of("/p/x.blood")
+        cs.want(i)
+        let _ = settle(mut cs)
+        let want = ["/p/deep/a/b/c/k.blood", "/p/deep/a/b/j.blood", "/p/one/src/a.blood", "/p/one/src/mod/f.blood", "/p/one/src/target/b.blood", "/p/some/p/g.blood"]
+        assert paths_of(cs.all[i]) == want
+        assert cs.all[i].ws.file_at("/p/one/src/mod/workspace.blood") is .Some(_)
+        assert !cs.all[i].busy
+        // The same answer for one file, when it comes later.
+        let held = [path.clone() for (path, _) in files if !server.is_manifest(path) && cs.known(path) == .Some(i) && cs.all[i].holds(path)]
+        held.sort()
+        assert held == want
+    }
+}
+
+test "links are not followed" {
+    provide { std.sys.MemFs } {
+        place([("/p/package.blood", PACKAGE), ("/p/a.blood", "namespace p\n"), ("/q/b.blood", "namespace q\n")])?
+        std.sys.Fs.symlink("/q", "/p/q")?
+        let cs = started()
+        let i = cs.of("/p/a.blood")
+        cs.want(i)
+        let _ = settle(mut cs)
+        assert paths_of(cs.all[i]) == ["/p/a.blood"]
+    }
+}
+
+/// Which of some library items a program of these files knows.
+priv fn library_of(files: [(str, str)]) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    place(files)?
+    place([("/blood/default/share/skill/std.sig", "# std\nstruct std.Vec<T> { priv len: u64 }\nfn std.text.trim(s: str) -> str\n")])?
+    place([("/blood/default/share/skill/pkg.sig", "fn http.get(url: str) -> str\nfn csv.parse(text: str) -> u64\n")])?
+    let cs = started()
+    let i = cs.of("/p/x.blood")
+    cs.want(i)
+    let _ = settle(mut cs)
+    let ws = cs.all[i].ws
+    [name.clone() for name in ["std.Vec", "std.text.trim", "http.get", "csv.parse"] if ws.named(name) is .Some(id) && ws.is_library(id)]
+}
+
+test "the library has what the program does not bring itself" {
+    provide { std.sys.MemFs } { assert library_of([("/p/package.blood", PACKAGE)])? == ["std.Vec", "std.text.trim"] }
+    provide { std.sys.MemFs } {
+        let deps = package("p", "    test_deps: [Dep { caps: [.Net], name: \"http\" }]\n")
+        assert library_of([("/p/package.blood", deps)])? == ["std.Vec", "std.text.trim", "http.get"]
+    }
+    provide { std.sys.MemFs } {
+        let both = [
+            ("/p/workspace.blood", workspace(["*"])), ("/p/a/package.blood", package("std", "")),
+            ("/p/b/package.blood", package("p", "    deps: [Dep { name: \"http\" }]\n")), ("/p/c/package.blood", package("http", "")),
+        ]
+        assert library_of(both)? == []
+    }
+}
+
+test "what is near the open file comes first" {
+    provide { std.sys.MemFs } {
+        place([("/w/workspace.blood", workspace(["*"]))])?
+        for d in ["a", "b", "c"] {
+            place([("/w/$d/package.blood", package(d, "")), ("/w/$d/one.blood", "namespace x\n"), ("/w/$d/sub/two.blood", "namespace x\n")])?
+        }
+        let cs = started()
+        cs.open("/w/b/sub/two.blood", "namespace x\n")
+        let i = cs.of("/w/b/sub/two.blood")
+        let near: Vec<str> = []
+        while !cs.all[i].is_nearby() {
+            let .Some(work) = cs.next_work(0) else { break }
+            if work is .Read { paths, .. } { near.append_cloned(paths) }
+            let _ = cs.take(server.do_work(move work))
+        }
+        near.sort()
+        assert near == ["/w/b/one.blood", "/w/b/package.blood"]
+        assert cs.all[i].busy
+        assert settle(mut cs).len() == 7
+        assert !cs.all[i].busy
+    }
+}
+
+test "programs are looked for three levels down, not where builds go" {
+    provide { std.sys.MemFs } {
+        for d in ["a/b/c", "a/b/c/d", "x", "x/y", "x/target"] { place([("/p/$d/package.blood", PACKAGE)])? }
+        place([("/p/z/loose.blood", "namespace z\n")])?
+        let cs = started()
+        cs.add_folder("/p")
+        assert cs.looking == 1
+        let _ = settle(mut cs)
+        let found = [c.key.clone() for c in cs.all]
+        found.sort()
+        assert found == ["/p/a/b/c", "/p/x", "/p/x/y"]
+        assert cs.looking == 0
+    }
+}
+
+test "a program too large for the memory is read as far as it goes" {
+    provide { std.sys.MemFs } {
+        place([("/w/workspace.blood", workspace(["*"])), ("/w/a/package.blood", PACKAGE), ("/w/b/package.blood", PACKAGE), ("/w/b/x.blood", "")])?
+        let cs = started()
+        cs.open("/w/a/main.blood", "namespace a\n")
+        while cs.next_work(85) is .Some(work) { let _ = cs.take(server.do_work(move work)) }
+        let c = cs.all[0]
+        // What is near an open file fits.
+        assert !c.busy && c.ws.file_at("/w/a/package.blood") is .Some(_) && c.unread == 3
+        assert c.left() == 3 && c.total == 4
+    }
+}
+
+test "a new manifest makes a program of its own" {
+    provide { std.sys.MemFs } {
+        place([("/p/package.blood", PACKAGE), ("/p/main.blood", "namespace p\n"), ("/p/x/x.blood", "namespace p\nfn inner() {}\n")])?
+        let cs = started()
+        cs.open("/p/main.blood", "namespace p\n")
+        cs.open("/p/x/x.blood", "namespace p\nfn typed() {}\n")
+        let _ = settle(mut cs)
+        assert cs.all.len() == 1 && cs.all[0].ws.named("p.typed") is .Some(_)
+        place([("/p/x/package.blood", package("x", ""))])?
+        cs.change(["/p/x/package.blood"])
+        let _ = settle(mut cs)
+        assert cs.all.len() == 2
+        let i = cs.of("/p/x/x.blood")
+        assert cs.all[i].key == "/p/x" && cs.all[i].ws.named("p.typed") is .Some(_)
+        assert paths_of(cs.all[cs.of("/p/main.blood")]) == ["/p/main.blood"]
+        std.sys.Fs.remove("/p/x/package.blood")?
+        cs.change(["/p/x/package.blood"])
+        let _ = settle(mut cs)
+        assert cs.all.len() == 1 && cs.all[0].ws.named("p.typed") is .Some(_)
+    }
+}
+
+test "a file that changed behind our back is read again" {
+    provide { std.sys.MemFs } {
+        place([("/p/package.blood", PACKAGE), ("/p/main.blood", "namespace p\n"), ("/p/a.blood", "namespace p\nfn old() {}\n"), ("/p/b.blood", "")])?
+        let cs = started()
+        cs.open("/p/main.blood", "namespace p\n")
+        let _ = settle(mut cs)
+        place([("/p/a.blood", "namespace p\nfn renamed() {}\n")])?
+        std.sys.Fs.remove("/p/b.blood")?
+        cs.recheck(0, 7)
+        let .Some(work) = cs.next_work(0) else { assert false }
+        assert cs.take(server.do_work(move work)) == .Some(7)
+        assert cs.all[0].ws.named("p.old") is .None && cs.all[0].ws.named("p.renamed") is .Some(_)
+        assert paths_of(cs.all[0]) == ["/p/a.blood", "/p/main.blood"]
+    }
+}
+
+test "a closed file is what was saved" {
+    provide { std.sys.MemFs } {
+        place([("/p/package.blood", PACKAGE), ("/p/main.blood", "namespace p\nfn saved() {}\n"), ("/tmp/x.blood", "")])?
+        let cs = started()
+        cs.open("/p/main.blood", "namespace p\nfn typed() {}\n")
+        cs.open("/p/new.blood", "namespace p\nfn never() {}\n")
+        cs.open("/tmp/x.blood", "")
+        let _ = settle(mut cs)
+        assert cs.all.len() == 2
+        for path in ["/p/main.blood", "/p/new.blood", "/tmp/x.blood"] { cs.close(path) }
+        assert cs.all.len() == 1 && paths_of(cs.all[0]) == ["/p/main.blood"]
+        assert cs.all[0].ws.named("p.saved") is .Some(_) && cs.all[0].ws.named("p.typed") is .None
+        assert cs.all[0].ws.named("p.never") is .None
+    }
+}

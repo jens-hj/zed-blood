@@ -1,0 +1,87 @@
+/// What is done away from the message loop: looking for files and reading them. A piece of work is a value, and so is
+/// what comes of it, so that any thread can take the next one.
+namespace server
+
+const MAX_BYTES: u64 = 2_000_000
+
+/// Why files are read: they are near an open one, they are the rest of a program, or they changed.
+@derive(Copy)
+pub enum Reason {
+    Near
+    Far
+    Changed
+}
+
+/// `key` names the program it is for, and `turn` how often that was put together anew.
+pub enum Work {
+    /// Looks for the files of a program.
+    Survey { key: str, turn: u64, root: Root }
+    /// Reads files of a program.
+    Read { key: str, turn: u64, reason: Reason, paths: Vec<str> }
+    /// Reads those files again that are not as they were, or not there any more.
+    Recheck { key: str, ticket: u64, known: Vec<(str, Option<Stamp>)> }
+    /// Reads the toolchain's signatures of some packages.
+    Library { key: str, skill: str, packages: Vec<str> }
+    /// Looks for programs below a folder.
+    Look { folder: str }
+}
+
+/// A file that was looked at.
+pub enum Found {
+    Text { file: SourceFile }
+    /// Too large to read.
+    Large { path: str }
+    /// Not there, or not readable.
+    Gone { path: str }
+}
+
+pub enum Done {
+    Survey { key: str, turn: u64, survey: Survey }
+    Read { key: str, turn: u64, reason: Reason, found: Vec<Found> }
+    Recheck { key: str, ticket: u64, found: Vec<Found> }
+    Library { key: str, skill: str, packages: Vec<str>, files: Vec<SourceFile> }
+    Look { folder: str, dirs: Vec<str> }
+}
+
+pub fn do_work(move work: Work) -> Done needs { std.sys.Fs } {
+    match move work {
+        .Survey { key, turn, root } => .Survey { key, turn, survey: survey(root) }
+        .Read { key, turn, reason, paths } => .Read { key, turn, reason, found: [read_file(p) for p in paths] }
+        .Recheck { key, ticket, known } => {
+            let found: Vec<Found> = []
+            for (path, stamp) in known {
+                if stamp_of(path) != stamp { found.push(read_file(path)) }
+            }
+            .Recheck { key, ticket, found }
+        }
+        .Library { key, skill, packages } => .Library { key, files: library_files(skill, packages), skill, packages }
+        .Look { folder } => .Look { dirs: programs_below(folder), folder }
+    }
+}
+
+/// What is on disk at a path, as far as one can tell without reading it.
+pub fn stamp_of(path: str) -> Option<Stamp> needs { std.sys.Fs } {
+    let stat = (try std.sys.Fs.stat(path)).ok()?
+    if stat.kind is .Symlink { stat = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))).ok()? }
+    if stat.kind is .File { .Some(Stamp { size: stat.len, modified: stat.modified.ns }) } else { .None }
+}
+
+pub fn read_file(path: str) -> Found needs { std.sys.Fs } {
+    let .Some(stamp) = stamp_of(path) else { return .Gone { path: "$path" } }
+    if stamp.size > MAX_BYTES { return .Large { path: "$path" } }
+    let .Some(text) = disk_text(path) else { return .Gone { path: "$path" } }
+    .Text { file: read_source(path, move text, false, .Some(stamp)) }
+}
+
+priv fn library_files(skill: str, packages: [str]) -> Vec<SourceFile> needs { std.sys.Fs } {
+    let others = [p.clone() for p in packages if p != "std"]
+    let lists: Vec<(str, Vec<str>)> = []
+    if others.len() < packages.len() { lists.push(("std.sig", [])) }
+    if !others.is_empty() { lists.push(("pkg.sig", others)) }
+    let out: Vec<SourceFile> = []
+    for (name, only) in lists {
+        let path = std.path.join(skill, name)
+        if disk_text(path) is .Some(text) { out.push(read_library(path, text, only)) }
+    }
+    out
+}

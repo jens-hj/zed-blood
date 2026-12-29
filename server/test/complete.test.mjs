@@ -45,6 +45,19 @@ test('a function body is no struct literal, whatever type it returns', () => {
   has(labels(`${SHOP}\nfn probe() -> str { "\${Line { ‸ }}" }\n`), 'sku')
 })
 test('names inside a string hole', () => has(inBody('let s = "n: ${li‸}"'), 'line'))
+test('a path or a call after `$` gets braces, a plain name stays plain', () => {
+  const at = text => {
+    const { ws, file, offset } = project({ 'sub.blood': 'namespace app.sub\npub const LIMIT: u64 = 3\npub fn limit_of(n: u64) -> u64 { n }\n', 'main.blood': `namespace app\nfn f(line: str) -> str { ${text} }\n` })
+    const r = complete(ws, file, offset, true)
+    return Object.fromEntries(r.items.map(i => [i.label, file.text.slice(0, r.from).split('{ ').at(-1) + i.edit + file.text.slice(r.to).split(' }')[0]]))
+  }
+  assert.equal(at('"v $LIM‸"')['sub.LIMIT'], '"v ${sub.LIMIT}"')
+  assert.equal(at('"v $lim‸ it"')['sub.limit_of'], '"v ${sub.limit_of(${1:n})} it"')
+  assert.equal(at('"v ${LIM‸}"')['sub.LIMIT'], '"v ${sub.LIMIT}"')
+  assert.equal(at('"$li‸ $line"').line, '"$line $line"')
+  assert.equal(at('"${line.} $li‸"').line, '"${line.} $line"', 'the hole before it is another expression')
+  assert.equal(at('"$le‸"').let, undefined)
+})
 test('nothing inside plain text or comments', () => {
   assert.equal(inBody('let s = "li‸"').length, 0)
   assert.equal(inBody('// li‸').length, 0)

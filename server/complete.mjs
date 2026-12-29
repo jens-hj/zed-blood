@@ -56,6 +56,12 @@ export function complete(ws, file, offset, snippets) {
   const prev = ts[i - 1]
 
   if (file.manifest) return manifest(ts, i, list)
+  // `$name` in a string is one name, whatever stands in the holes before it.
+  if (typing && ts[i].hole) {
+    list.hole = true
+    values(p, list, null)
+    return list.done(true)
+  }
   if (prev?.t === '@') {
     for (const [name, [text, doc]] of Object.entries(ATTRIBUTES)) list.add({ label: name, kind: KIND.attribute, detail: doc, insert: text })
     return list.done()
@@ -146,6 +152,8 @@ class List {
 
   done(incomplete = false) {
     if (this.items.length > 1500) this.items.length = 1500
+    // The `$` is there already: anything but a plain name needs braces.
+    if (this.hole) for (const i of this.items) if (!/^\w+$/.test(i.edit)) i.edit = `{${i.edit}}`
     return { isIncomplete: incomplete || this.more, items: this.items, from: this.from, to: this.to }
   }
 }
@@ -360,7 +368,7 @@ function values(p, list, want) {
     const fits = head && l.type && ws.head(l.type, cx) === head
     list.add({ label: l.name, kind: KIND.local, sort: fits ? '0' : '1', detail: l.type ? `: ${typeText(l.type)}` : undefined })
   }
-  for (const k of STATEMENTS) list.add({ label: k, kind: KIND.keyword, sort: '6' })
+  if (!list.hole) for (const k of STATEMENTS) list.add({ label: k, kind: KIND.keyword, sort: '6' })
   reach(p, list, d => d.kind !== 'trait' || !d.std)
 }
 

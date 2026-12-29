@@ -29,7 +29,7 @@ test "what cannot be read is passed over" {
 }
 
 test "text goes out escaped" {
-    assert server.refusal("1", server.error_json(-32803, "`a`\n\"b\"")) == "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32803,\"message\":\"`a`\\n\\\"b\\\"\"}}"
+    assert server.error_answer("1", server.error_json(-32803, "`a`\n\"b\"")) == "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32803,\"message\":\"`a`\\n\\\"b\\\"\"}}"
 }
 
 test "an empty answer is one without items" {

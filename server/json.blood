@@ -76,3 +76,21 @@ pub fn object_json(fields: [(str, str)]) -> str {
 
 /// A list of values that are JSON already.
 pub fn list_json(items: Vec<str>) -> str { "[${std.text.join(items, ",")}]" }
+
+/// The fields of an object, each with its value as it was written.
+pub fn fields_of(object: str) -> Vec<(str, str)> {
+    let doc = read_json(object)
+    let root = doc.root()
+    let out: Vec<(str, str)> = []
+    if !root.is_object() { return out }
+    let fields = root.fields()
+    while fields.next(root) is .Some(f) { out.push((f.key_str(), json_raw(f.value))) }
+    out
+}
+
+/// An object with some of its fields set anew. One with an empty value is taken out.
+pub fn with_fields(object: str, fields: [(str, str)]) -> str {
+    let all = [f.clone() for f in fields_of(object) if !fields.any({ x => x.0 == f.0 })]
+    for (key, value) in fields { all.push((key.clone(), value.clone())) }
+    object_json(all)
+}

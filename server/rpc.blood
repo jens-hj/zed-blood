@@ -81,6 +81,6 @@ priv fn params_part(params: str) -> str { if params.is_empty() { "" } else { ",\
 pub fn answer(id: str, result: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":${if result.is_empty() { "null" } else { result }}}" }
 
 /// `error` is JSON. See `error_json`.
-pub fn refusal(id: str, error: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":$error}" }
+pub fn error_answer(id: str, error: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":$error}" }
 
 pub fn error_json(code: i64, message: str) -> str { "{\"code\":$code,\"message\":${json_text(message)}}" }

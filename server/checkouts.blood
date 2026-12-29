@@ -103,7 +103,7 @@ pub fn Checkout.holds(c: Checkout, path: str) -> bool {
     if c.root.kind is .Loose { return c.ws.file_at(path) is .Some(_) }
     if is_manifest(path) { return true }
     let .Some(code) = c.code.get_cloned_str(c.package_of(path)) else { return false }
-    is_within(path, code) && !path[code.len()..].contains("/.")
+    is_under(path, code) && !path[code.len()..].contains("/.")
 }
 
 /// Puts what is near the open files where it is read first.
@@ -155,7 +155,7 @@ priv fn Checkout.dependencies(c: Checkout) -> Vec<str> {
 }
 
 /// Takes what a thread has read, unless the editor or the disk has something newer.
-priv fn Checkout.take(mut c: Checkout, move found: Vec<Found>) {
+priv fn Checkout.take(mut c: Checkout, move found: Vec<Fetched>) {
     for f in move found {
         match move f {
             .Text { file } => {
@@ -205,7 +205,7 @@ pub fn Checkouts.shown(cs: Checkouts) -> Vec<u64> { [i for i in 0..cs.all.len() 
 
 priv fn Checkouts.is_near(cs: Checkouts, i: u64) -> bool {
     let dir = cs.all[i].root.dir
-    cs.folders.any { f => is_within(f, dir) || is_within(dir, f) }
+    cs.folders.any { f => is_under(f, dir) || is_under(dir, f) }
 }
 
 /// The editor shows a file.
@@ -283,7 +283,7 @@ pub fn Checkouts.change(mut cs: Checkouts, manifests: [str]) needs { std.sys.Fs 
     while i > 0 {
         i -= 1
         let dir = cs.all[i].root.dir.clone()
-        if !dirs.any({ d => is_within(dir, d) || is_within(d, dir) }) { continue }
+        if !dirs.any({ d => is_under(dir, d) || is_under(d, dir) }) { continue }
         let key = cs.all[i].key.clone()
         for p in cs.all[i].opened.items() {
             if cs.key_of(p) == key { continue }
@@ -302,7 +302,7 @@ pub fn Checkouts.change(mut cs: Checkouts, manifests: [str]) needs { std.sys.Fs 
     }
     for (path, text) in move moved { cs.open(path, move text) }
     for f in cs.folders.clone() {
-        if dirs.any({ d => is_within(d, f) }) { cs.add_folder(f) }
+        if dirs.any({ d => is_under(d, f) }) { cs.add_folder(f) }
     }
 }
 

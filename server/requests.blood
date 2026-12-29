@@ -1,0 +1,291 @@
+/// The editor's requests. Each is a value that says what it waits for, and gets on whenever something has happened.
+/// A capability the toolchain gains wins over the one here.
+namespace server
+
+/// In milliseconds: how long to wait for the package around a file that was just opened, and for every file.
+const PACKAGE_WAIT: u64 = 300
+const PROGRAM_WAIT: u64 = 10_000
+/// How long the toolchain may take once we have an answer ourselves.
+const POLITE: u64 = 600
+
+pub enum Theirs {
+    Unasked
+    Asked { question: u64 }
+    Said { json: str }
+    Nothing
+}
+
+/// Our own answer, as JSON. An empty one has nothing in it.
+pub struct Own {
+    pub json: str
+    pub empty: bool = false
+    /// When we had it.
+    pub at: u64 = 0
+}
+
+/// How far a request that takes several steps has come.
+pub enum Stage {
+    Fresh
+    /// Closed files are being compared with the disk.
+    Checking { ticket: u64 }
+    Searching { search: Search }
+    /// The toolchain was asked where some names are defined. What it said is kept as it came, "" for nothing.
+    Settling { search: Search, asked: Vec<u64>, said: Vec<Option<str>> }
+    Renaming { work: Renaming }
+    /// `blood lint --fix` runs, and this was on disk before.
+    Fixing { ticket: u64, before: Option<str> }
+}
+
+pub struct Request {
+    pub id: str
+    pub method: str
+    pub params: str
+    /// The document it is about, or for the call hierarchy the one it was first asked about.
+    pub path: str
+    pub position: Position
+    pub began: u64
+    /// When to look at it again though nothing happens.
+    pub wake: u64 = 0
+    pub theirs: Theirs = .Unasked
+    pub own: Option<Own> = .None
+    pub stage: Stage = .Fresh
+    /// Whether we know nothing of what a hover is about.
+    pub strange: bool = false
+    /// Until when a search may go on, or a wait.
+    pub until: u64 = 0
+}
+
+pub enum Outcome {
+    Answer { json: str }
+    /// An error, as JSON.
+    Refusal { error: str }
+}
+
+/// The file and offset a request points at, and the program around it, as far as it has been read.
+@derive(Copy)
+pub struct Here {
+    pub program: u64
+    pub file: u64
+    pub at: u64
+}
+
+pub fn refused(message: str) -> Option<Outcome> { .Some(.Refusal { error: error_json(-32803, message) }) }
+
+/// A result. "" is null.
+pub fn answered(json: str) -> Option<Outcome> { .Some(.Answer { json: "$json" }) }
+
+pub fn nothing() -> Own { Own { json: "null", empty: true } }
+
+/// A list as an answer.
+pub fn own_list(items: Vec<str>) -> Own { Own { empty: items.is_empty(), json: list_json(items) } }
+
+pub fn own_answer(json: str) -> Own { Own { json: "$json" } }
+
+/// Looks again no later than this.
+pub fn Request.wait(mut r: Request, until: u64) { r.wake = std.num.min(r.wake, until) }
+
+/// Takes a new request. `advance` works on it.
+pub fn Core.receive(mut core: Core, message: Message) {
+    let doc = read_json(message.params)
+    let root = doc.root()
+    let uri = json_str(root, ["textDocument", "uri"])
+    let path = if !uri.is_empty() { path_of(uri) } else if message.method == "completionItem/resolve" { json_str(root, ["data", "path"]) } else { json_str(root, ["item", "data", "from"]) }
+    let position = json_at(root, ["position"], Position { line: 0, character: 0 }, read_position)
+    core.requests.push(Request { id: message.id.clone(), method: message.method.clone(), params: message.params.clone(), path, position, began: core.now })
+}
+
+/// The editor takes a request back. It is answered at once, and the toolchain hears of it.
+pub fn Core.cancel(mut core: Core, id: str) {
+    for r in core.requests {
+        if r.id != id { continue }
+        if r.theirs is .Asked { question } { core.native.cancel(question) }
+        core.stop_asking(r.stage)
+        core.jobs.push(.Say { text: error_answer(id, error_json(-32800, "cancelled")) })
+    }
+    core.requests.retain { r => r.id != id }
+}
+
+/// Takes back what we asked the toolchain while we looked for uses.
+priv fn Core.stop_asking(mut core: Core, stage: Stage) {
+    if stage is .Settling { asked, .. } { for q in asked { core.native.cancel(q) } }
+}
+
+/// Gets on with every request.
+pub fn Core.advance(mut core: Core) needs { std.sys.Fs } {
+    let left: Vec<Request> = []
+    for r in move std.mem.take(mut core.requests) {
+        let request = move r
+        request.wake = NEVER
+        let .Some(outcome) = core.work_on(mut request) else {
+            left.push(move request)
+            continue
+        }
+        core.stop_asking(request.stage)
+        core.jobs.push(.Say { text: match outcome {
+            .Answer { json } => answer(request.id, json)
+            .Refusal { error } => error_answer(request.id, error)
+        } })
+    }
+    core.requests = move left
+}
+
+/// The outcome of a request, unless it has to wait.
+priv fn Core.work_on(mut core: Core, mut r: Request) -> Option<Outcome> needs { std.sys.Fs } {
+    if capability_of(r.method) is .Some(able) { return core.prefer(mut r, able) }
+    match r.method {
+        "initialize" => core.initialize(mut r)
+        "shutdown" => core.shut_down()
+        "textDocument/hover" => core.hover_over(mut r)
+        "completionItem/resolve" => core.resolve_item(mut r)
+        "textDocument/prepareRename" => core.prepare_rename(mut r)
+        "textDocument/rename" => core.rename(mut r)
+        "textDocument/formatting" => core.format_document(mut r, "documentFormattingProvider")
+        "textDocument/rangeFormatting" => core.format_document(mut r, "documentRangeFormattingProvider")
+        "textDocument/codeAction" => core.offer_actions(mut r)
+        "workspace/executeCommand" => core.execute(mut r)
+        _ => core.pass_through(mut r)
+    }
+}
+
+/// What the toolchain says it can do when it answers these, which we answer too.
+priv fn capability_of(method: str) -> Option<str> {
+    match method {
+        "textDocument/completion" => .Some("completionProvider")
+        "textDocument/signatureHelp" => .Some("signatureHelpProvider")
+        "textDocument/definition" => .Some("definitionProvider")
+        "textDocument/typeDefinition" => .Some("typeDefinitionProvider")
+        "textDocument/implementation" => .Some("implementationProvider")
+        "textDocument/references" => .Some("referencesProvider")
+        "textDocument/documentHighlight" => .Some("documentHighlightProvider")
+        "textDocument/prepareCallHierarchy" | "callHierarchy/incomingCalls" | "callHierarchy/outgoingCalls" => .Some("callHierarchyProvider")
+        "textDocument/documentSymbol" => .Some("documentSymbolProvider")
+        "workspace/symbol" => .Some("workspaceSymbolProvider")
+        "textDocument/foldingRange" => .Some("foldingRangeProvider")
+        "textDocument/inlayHint" => .Some("inlayHintProvider")
+        _ => .None
+    }
+}
+
+/// What we know ourselves, once we do.
+priv fn Core.answer_ourselves(mut core: Core, mut r: Request) -> Option<Own> needs { std.sys.Fs } {
+    match r.method {
+        "textDocument/completion" => core.own_completion(mut r)
+        "textDocument/signatureHelp" => core.own_signature(mut r)
+        "textDocument/hover" => core.own_hover(r)
+        "textDocument/definition" => core.own_places(core.nearby(mut r)?, r, definition)
+        "textDocument/typeDefinition" => core.own_places(core.nearby(mut r)?, r, type_definition)
+        "textDocument/implementation" => core.own_places(core.whole(mut r)?, r, implementations)
+        "textDocument/references" => core.own_references(mut r)
+        "textDocument/documentHighlight" => core.own_highlights(mut r)
+        "textDocument/prepareCallHierarchy" => core.own_call(mut r)
+        "callHierarchy/incomingCalls" => core.own_callers(mut r)
+        "callHierarchy/outgoingCalls" => core.own_called(mut r)
+        "textDocument/documentSymbol" => .Some(core.own_outline(r))
+        "workspace/symbol" => core.own_matches(mut r)
+        "textDocument/foldingRange" => .Some(core.own_folds(r))
+        "textDocument/inlayHint" => core.own_hints(mut r)
+        _ => .Some(nothing())
+    }
+}
+
+// The toolchain's answer
+
+/// Asks the toolchain if it can do this, with its documents up to date.
+pub fn Core.ask_native(mut core: Core, mut r: Request, able: [str]) {
+    if !(r.theirs is .Unasked) { return }
+    r.theirs = .Nothing
+    if !core.native.can(able) { return }
+    if core.doc_at(r.path) is .Some(i) { core.flush(i) }
+    r.theirs = .Asked { question: core.native.ask_soon(r.method, r.params, core.now) }
+}
+
+/// Whether there is still an answer to wait for. One without anything in it does not count when `full`.
+pub fn Core.awaits_native(mut core: Core, mut r: Request, full: bool) -> bool {
+    let .Asked { question } = r.theirs else { return false }
+    let .Some(reply) = core.native.reply(question) else { return true }
+    r.theirs = .Nothing
+    if reply is .Result { json } && !json.is_empty() && json != "null" && !(full && is_empty_json(json)) { r.theirs = .Said { json } }
+    false
+}
+
+/// The toolchain's answer, or ours when it has none. When we have one, a busy toolchain is not waited for.
+pub fn Core.prefer(mut core: Core, mut r: Request, able: str) -> Option<Outcome> needs { std.sys.Fs } {
+    core.ask_native(mut r, [able.clone()])
+    let waiting = core.awaits_native(mut r, true)
+    if r.theirs is .Said { json } { return answered(json) }
+    if r.own is .None {
+        let own = core.answer_ourselves(mut r)?
+        r.own = .Some(Own { at: core.now, ..own })
+    }
+    let own = r.own?
+    if waiting {
+        if own.empty { return .None }
+        if core.now < own.at + POLITE {
+            r.wait(own.at + POLITE)
+            return .None
+        }
+        if r.theirs is .Asked { question } { core.native.ignore(question) }
+    }
+    answered(own.json)
+}
+
+/// The toolchain's answer to what it is asked first. Without one it is our turn, for which time starts now.
+pub fn Core.first(mut core: Core, mut r: Request, able: str) -> Option<Option<str>> {
+    core.ask_native(mut r, [able.clone()])
+    let was_asked = r.theirs is .Asked { .. }
+    if core.awaits_native(mut r, false) { return .None }
+    if was_asked { r.began = core.now }
+    .Some(if r.theirs is .Said { json } { .Some(json.clone()) } else { .None })
+}
+
+/// What we do not know at all is for the toolchain alone.
+priv fn Core.pass_through(mut core: Core, mut r: Request) -> Option<Outcome> {
+    if r.theirs is .Unasked {
+        if !core.native.up { return answered("null") }
+        if core.doc_at(r.path) is .Some(i) { core.flush(i) }
+        r.theirs = .Asked { question: core.native.ask(r.method, r.params, NEVER) }
+    }
+    let .Asked { question } = r.theirs else { return answered("null") }
+    match core.native.reply(question)? {
+        .Result { json } => answered(json)
+        .Error { json } => .Some(.Refusal { error: json })
+        .None => .Some(.Refusal { error: CLOSED.clone() })
+    }
+}
+
+// Where a request points
+
+/// The place, right away.
+pub fn Core.here(mut core: Core, r: Request) -> Option<Here> needs { std.sys.Fs } {
+    let i = core.checkouts.known(r.path)?
+    let file = core.checkouts.all[i].ws.file_at(r.path)?
+    core.checkouts.all[i].ws.prepare(file)
+    core.checkouts.all[i].ws.settle()
+    let text: view str = core.checkouts.all[i].ws.files[file].text
+    .Some(Here { program: i, file, at: Lines.new(text).offset(text, r.position) })
+}
+
+/// The same. Right after a file was opened it waits a moment for the package around it.
+pub fn Core.nearby(mut core: Core, mut r: Request) -> Option<Option<Here>> needs { std.sys.Fs } {
+    if core.checkouts.known(r.path) is .Some(i) {
+        core.checkouts.want(i)
+        let until = if core.doc_at(r.path) is .Some(d) { core.docs[d].opened + PACKAGE_WAIT } else { 0 }
+        if core.now < until && !core.checkouts.all[i].is_nearby() {
+            r.wait(until)
+            return .None
+        }
+    }
+    .Some(core.here(r))
+}
+
+/// The same, for what needs every file: waits for them, though not for ever.
+pub fn Core.whole(mut core: Core, mut r: Request) -> Option<Option<Here>> needs { std.sys.Fs } {
+    if core.checkouts.known(r.path) is .Some(i) {
+        core.checkouts.want(i)
+        if core.checkouts.all[i].busy && core.now < r.began + PROGRAM_WAIT {
+            r.wait(r.began + PROGRAM_WAIT)
+            return .None
+        }
+    }
+    .Some(core.here(r))
+}

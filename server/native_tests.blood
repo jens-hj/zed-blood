@@ -107,12 +107,14 @@ test "leaves politely, or by force" {
     assert orders(mut deaf).len() == 1
     deaf.tick(1000)
     deaf.tick(1300)
-    assert orders(mut deaf) == ["exit", "kill 1"] && deaf.is_stopped()
+    assert orders(mut deaf) == ["exit", "kill 1"] && !deaf.is_stopped()
+    deaf.gone(1, "blood lsp stopped (SIGTERM)", "", false, 1301)
+    assert deaf.is_stopped() && news(mut deaf) == []
     let young = server.Native.new()
     young.start("{}", 0)
     young.orders.clear()
     young.stop(0)
-    assert orders(mut young) == ["kill 1"] && young.is_stopped()
+    assert orders(mut young) == ["kill 1"]
 }
 
 priv fn note(n: Option<server.ProgressNote>) -> str {

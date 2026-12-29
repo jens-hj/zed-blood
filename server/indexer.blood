@@ -27,7 +27,7 @@ pub enum Work {
 }
 
 /// A file that was looked at.
-pub enum Found {
+pub enum Fetched {
     Text { file: SourceFile }
     /// Too large to read.
     Large { path: str }
@@ -37,8 +37,8 @@ pub enum Found {
 
 pub enum Done {
     Survey { key: str, turn: u64, survey: Survey }
-    Read { key: str, turn: u64, reason: Reason, found: Vec<Found> }
-    Recheck { key: str, ticket: u64, found: Vec<Found> }
+    Read { key: str, turn: u64, reason: Reason, found: Vec<Fetched> }
+    Recheck { key: str, ticket: u64, found: Vec<Fetched> }
     Library { key: str, skill: str, packages: Vec<str>, files: Vec<SourceFile> }
     Look { folder: str, dirs: Vec<str> }
 }
@@ -48,7 +48,7 @@ pub fn do_work(move work: Work) -> Done needs { std.sys.Fs } {
         .Survey { key, turn, root } => .Survey { key, turn, survey: survey(root) }
         .Read { key, turn, reason, paths } => .Read { key, turn, reason, found: [read_file(p) for p in paths] }
         .Recheck { key, ticket, known } => {
-            let found: Vec<Found> = []
+            let found: Vec<Fetched> = []
             for (path, stamp) in known {
                 if stamp_of(path) != stamp { found.push(read_file(path)) }
             }
@@ -66,7 +66,7 @@ pub fn stamp_of(path: str) -> Option<Stamp> needs { std.sys.Fs } {
     if stat.kind is .File { .Some(Stamp { size: stat.len, modified: stat.modified.ns }) } else { .None }
 }
 
-pub fn read_file(path: str) -> Found needs { std.sys.Fs } {
+pub fn read_file(path: str) -> Fetched needs { std.sys.Fs } {
     let .Some(stamp) = stamp_of(path) else { return .Gone { path: "$path" } }
     if stamp.size > MAX_BYTES { return .Large { path: "$path" } }
     let .Some(text) = disk_text(path) else { return .Gone { path: "$path" } }

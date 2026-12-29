@@ -1,0 +1,108 @@
+/// Requests that change a document: formatting, code actions and `blood lint --fix`.
+namespace server
+
+/// The edits that format a document, one for each run of changed lines. Of a range, those that touch it.
+pub fn Core.format_document(mut core: Core, mut r: Request, able: str) -> Option<Outcome> needs { std.sys.Fs } {
+    if core.first(mut r, able)? is .Some(json) { return answered(json) }
+    if !core.settings.format { return answered("null") }
+    let .Some(here) = core.here(r) else { return answered("null") }
+    let doc = read_json(r.params)
+    let root = doc.root()
+    let width = json_at(root, ["options", "tabSize"], 4) { n => n.as_u64() ?? 4 }
+    let tabs = json_raw_at(root, ["options", "insertSpaces"]) == "false"
+    let ws = core.checkouts.all[here.program].ws
+    let text: view str = ws.files[here.file].text
+    let .Some(next) = format(text, if width == 0 { 4 } else { width }, tabs) else { return answered("null") }
+    if next == text { return answered("null") }
+    let edits = line_edits(text, next)
+    if root.get("range") is .Some(range) && r.method == "textDocument/rangeFormatting" {
+        let asked = read_range(range)
+        let table = Lines.new(text)
+        edits.retain { e =>
+            let at = table.range(text, e.s, e.e)
+            let end = at.end
+            at.start.line <= asked.end.line && (end.line > asked.start.line || (end.line == asked.start.line && end.character > 0))
+        }
+    }
+    answered(list_json(edits_json(ws, here.file, edits)))
+}
+
+/// The toolchain's actions, then ours.
+pub fn Core.offer_actions(mut core: Core, mut r: Request) -> Option<Outcome> needs { std.sys.Fs } {
+    let theirs = core.first(mut r, "codeActionProvider")? ?? "[]"
+    let .Some(here) = core.nearby(mut r)? else { return answered(theirs) }
+    let ws = core.checkouts.all[here.program].ws
+    if ws.files[here.file].manifest is .Some(_) { return answered(theirs) }
+    let text: view str = ws.files[here.file].text
+    let table = Lines.new(text)
+    let doc = read_json(r.params)
+    let zero = Position { line: 0, character: 0 }
+    let asked = json_at(doc.root(), ["range"], Range { start: zero, end: zero }, read_range)
+    let raw = json_at(doc.root(), ["context", "diagnostics"], [], elements)
+    let problems: Vec<Problem> = []
+    for one in raw {
+        let parsed = read_json(one)
+        let root = parsed.root()
+        let at = json_at(root, ["range"], Range { start: zero, end: zero }, read_range)
+        let code = json_str(root, ["code"])
+        problems.push(Problem {
+            code: if code.is_empty() { json_raw_at(root, ["code"]) } else { code }, message: json_str(root, ["message"]), s: table.offset(text, at.start),
+            e: table.offset(text, at.end), fixable: json_truthy(root, ["data", "fixable"]),
+        })
+    }
+    let ours = code_actions(ws, here.file, table.offset(text, asked.start), table.offset(text, asked.end), problems)
+    let list = read_json(theirs)
+    let all = elements(list.root())
+    all.append_cloned(core.actions_json(ws, here.file, ours, raw))
+    answered(list_json(all))
+}
+
+/// The values in a list as they were written.
+priv fn elements(list: std.json.DocNode) -> Vec<str> {
+    let out: Vec<str> = []
+    let elems = list.elems()
+    while elems.next(list) is .Some(x) { out.push(json_raw(x)) }
+    out
+}
+
+// Commands
+
+pub fn Core.execute(mut core: Core, mut r: Request) -> Option<Outcome> needs { std.sys.Fs } {
+    let doc = read_json(r.params)
+    if json_str(doc.root(), ["command"]) != "blood.lintFix" {
+        if r.theirs is .Unasked { r.theirs = .Asked { question: core.native.ask_soon(r.method, r.params, core.now) } }
+        if core.awaits_native(mut r, false) { return .None }
+        return answered(if r.theirs is .Said { json } { json.clone() } else { "null" })
+    }
+    if r.stage is .Fixing { ticket, before } {
+        let .Some(i) = core.fixed.find_index({ f => f.ticket == ticket }) else { return .None }
+        let done = core.fixed[i].clone()
+        core.fixed.retain { f => f.ticket != ticket }
+        return core.finish_fix(r.path, done, before)
+    }
+    r.path = path_of(json_at(doc.root(), ["arguments"], "") { list => if list.at(0) is .Some(x) { x.as_str() ?? "" } else { "" } })
+    let before = disk_text(r.path)
+    let saved = with_plain_breaks(before.clone() ?? "")
+    if core.doc_at(r.path) is .Some(i) && saved != core.docs[i].text {
+        return refused("Save the file first: `blood lint --fix` works on the saved one")
+    }
+    core.tickets += 1
+    core.linter.fix(r.path, core.tickets, core.now)
+    r.stage = .Fixing { ticket: core.tickets, before }
+    .None
+}
+
+priv fn Core.finish_fix(mut core: Core, path: str, done: Fixed, before: Option<str>) -> Option<Outcome> needs { std.sys.Fs } {
+    let .Some(left) = done.findings else { return refused(std.text.trim("`blood lint --fix` failed. ${done.reason}")) }
+    let after = disk_text(path)
+    if after == before {
+        if left > 0 { core.show(3, "$left finding${if left > 1 { "s have" } else { " has" }} no automatic fix.") }
+    } else if core.doc_at(path) is .Some(i) {
+        // The findings are about the text before the fix, so the file is linted again when the editor has read it.
+        let fixed = with_plain_breaks(after ?? "")
+        let shown = core.docs[i].text == fixed
+        core.docs[i].fixed = .Some(fixed)
+        if shown { core.relint(i) }
+    }
+    answered("null")
+}

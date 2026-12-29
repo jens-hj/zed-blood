@@ -1,0 +1,184 @@
+/// What the features found, as the protocol writes it.
+namespace server
+
+/// Line tables of the files that one answer mentions.
+pub struct Tables {
+    priv index: Map<u64, u64>
+    priv all: Vec<Lines>
+}
+
+pub fn Tables.new() -> Tables { Tables { index: [], all: [] } }
+
+/// A stretch of a file, as JSON.
+pub fn Tables.range(mut t: Tables, ws: Workspace, file: u64, span: Span) -> str {
+    let text: view str = ws.files[file].text
+    let at = t.index.get_cloned(file) ?? t.all.len()
+    if at == t.all.len() {
+        t.index.insert(file, at)
+        t.all.push(Lines.new(text))
+    }
+    range_json(t.all[at].range(text, span.s, span.e))
+}
+
+/// The start of a line.
+priv fn line_json(line: u64) -> str {
+    let at = Position { line, character: 0 }
+    range_json(Range { start: at, end: at })
+}
+
+/// A location. In a list of library signatures it is a line.
+pub fn Core.place_json(core: Core, ws: Workspace, mut tables: Tables, p: Place) -> str {
+    let range = if ws.files[p.file].library { line_json(p.s) } else { tables.range(ws, p.file, Span { s: p.s, e: p.e }) }
+    object_json([("uri", json_text(core.uri_for(ws.files[p.file].path))), ("range", range)])
+}
+
+pub fn Core.places_json(core: Core, ws: Workspace, places: [Place]) -> Vec<str> {
+    let tables = Tables.new()
+    [core.place_json(ws, mut tables, p) for p in places]
+}
+
+/// `"key": true`, or nothing.
+priv fn flag_json(yes: bool) -> str { if yes { "true" } else { "" } }
+
+/// Text that may be missing.
+priv fn some_text(text: str) -> str { if text.is_empty() { "" } else { json_text(text) } }
+
+/// `at` is where the cursor is. The edit ends there: what follows it is the editor's to keep or replace.
+pub fn completion_json(ws: Workspace, file: u64, at: u64, c: Completion, incomplete: bool) -> str {
+    let range = Tables.new_range(ws, file, Span { s: c.s, e: std.num.min(c.e, at) })
+    let path = json_text(ws.files[file].path)
+    let items: Vec<str> = []
+    for i in c.items {
+        let details = if i.detail.is_empty() && i.description.is_empty() { "" } else { object_json([("detail", some_text(i.detail)), ("description", some_text(i.description))]) }
+        items.push(object_json([
+            ("label", json_text(i.label)), ("kind", "${i.kind}"), ("sortText", json_text(i.sort)), ("filterText", if i.filter is .Some(f) { json_text(f) } else { "" }),
+            ("insertTextFormat", if i.snippet { "2" } else { "1" }), ("labelDetails", details), ("documentation", if i.doc.is_empty() { "" } else { markdown_json(i.doc) }),
+            ("textEdit", "{\"range\":$range,\"newText\":${json_text(i.insert)}}"), ("data", if i.full.is_empty() { "" } else { "{\"q\":${json_text(i.full)},\"path\":$path}" }),
+        ]))
+    }
+    "{\"isIncomplete\":$incomplete,\"items\":${list_json(items)}}"
+}
+
+/// The same for a single range.
+priv fn Tables.new_range(ws: Workspace, file: u64, span: Span) -> str {
+    let tables = Tables.new()
+    tables.range(ws, file, span)
+}
+
+pub fn signature_json(s: Signature) -> str {
+    // The protocol counts UTF-16 units in the label too.
+    let params = ["{\"label\":[${units(s.label, 0, p.s)},${units(s.label, 0, p.e)}]}" for p in s.params]
+    let one = object_json([("label", json_text(s.label)), ("parameters", list_json(params)), ("documentation", if s.doc.is_empty() { "" } else { markdown_json(s.doc) })])
+    "{\"signatures\":[$one],\"activeSignature\":0,\"activeParameter\":${s.active}}"
+}
+
+pub fn hover_json(ws: Workspace, file: u64, span: Span, text: str) -> str { "{\"contents\":${markdown_json(text)},\"range\":${Tables.new_range(ws, file, span)}}" }
+
+pub fn highlights_json(ws: Workspace, file: u64, spans: [Span]) -> Vec<str> {
+    let tables = Tables.new()
+    ["{\"range\":${tables.range(ws, file, s)},\"kind\":1}" for s in spans]
+}
+
+pub fn outlines_json(ws: Workspace, file: u64, mut tables: Tables, all: [Outline]) -> Vec<str> {
+    [object_json([
+        ("name", json_text(o.name)), ("detail", json_text(o.detail)), ("kind", "${o.kind}"), ("range", tables.range(ws, file, o.span)),
+        ("selectionRange", tables.range(ws, file, o.name_span)), ("children", list_json(outlines_json(ws, file, mut tables, o.children))),
+    ]) for o in all]
+}
+
+pub fn folds_json(ws: Workspace, file: u64, folds: [Fold]) -> Vec<str> {
+    let table = Lines.new(ws.files[file].text)
+    [object_json([
+        ("startLine", "${table.line_of(f.s)}"), ("endLine", "${table.line_of(f.e)}"), ("kind", if f.comment { "\"comment\"" } else { "" }),
+    ]) for f in folds]
+}
+
+pub fn hints_json(ws: Workspace, file: u64, hints: [Hint]) -> Vec<str> {
+    let text: view str = ws.files[file].text
+    let table = Lines.new(text)
+    let out: Vec<str> = []
+    for h in hints {
+        let at = position_json(table.position(text, h.at))
+        let edits = if h.insert is .Some(insert) { "[{\"range\":{\"start\":$at,\"end\":$at},\"newText\":${json_text(": $insert")}}]" } else { "" }
+        out.push(object_json([
+            ("position", at), ("label", json_text(h.label)), ("kind", if h.argument { "2" } else { "1" }), ("tooltip", if h.tooltip is .Some(t) { json_text(t) } else { "" }),
+            ("paddingRight", flag_json(h.argument)), ("textEdits", edits),
+        ]))
+    }
+    out
+}
+
+pub fn edits_json(ws: Workspace, file: u64, edits: [Edit]) -> Vec<str> {
+    let tables = Tables.new()
+    ["{\"range\":${tables.range(ws, file, Span { s: e.s, e: e.e })},\"newText\":${json_text(e.text)}}" for e in edits]
+}
+
+/// A workspace edit.
+pub fn Core.changes_json(core: Core, ws: Workspace, all: [FileEdits]) -> str {
+    let files = [(core.uri_for(ws.files[f.file].path), list_json(edits_json(ws, f.file, f.edits))) for f in all]
+    "{\"changes\":${object_json(files)}}"
+}
+
+/// `raw` are the problems the actions are about, as the editor sent them.
+pub fn Core.actions_json(core: Core, ws: Workspace, file: u64, actions: [Action], raw: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in actions {
+        let title = json_text(a.title)
+        let command = if a.lint_fix { "{\"title\":$title,\"command\":\"blood.lintFix\",\"arguments\":[${json_text(core.uri_for(ws.files[file].path))}]}" } else { "" }
+        let edit = if a.lint_fix { "" } else { core.changes_json(ws, [FileEdits { file, edits: a.edits.clone() }]) }
+        let about = if a.problem is .Some(p) && p < raw.len() { "[${raw[p]}]" } else { "" }
+        out.push(object_json([("title", title), ("kind", json_text(a.kind)), ("isPreferred", flag_json(a.preferred)), ("diagnostics", about), ("command", command), ("edit", edit)]))
+    }
+    out
+}
+
+/// A declaration as the call hierarchy shows it. `from` is the file whose program it was asked about.
+pub fn Core.call_json(core: Core, ws: Workspace, mut tables: Tables, id: DeclId, from: str) -> str {
+    let d = ws.decl(id)
+    let path = ws.files[id.file].path.clone()
+    let library = ws.is_library(id)
+    let own = if library { line_json(d.line ?? 0) } else { tables.range(ws, id.file, d.name_span) }
+    let whole = if library { own.clone() } else { tables.range(ws, id.file, d.span) }
+    // In a project a file may have changed until we are asked about this again, so it is found by name and place.
+    let place = if library { "" } else { "${d.name_span.s}" }
+    let data = object_json([("from", json_text(from)), ("q", json_text(d.full)), ("path", if library { "" } else { json_text(path) }), ("s", place)])
+    let kind = if d.kind is .Fn { "12" } else if d.kind is .Const { "14" } else { "24" }
+    object_json([
+        ("name", json_text(d.name)), ("kind", kind), ("detail", json_text(d.sig)), ("uri", json_text(core.uri_for(path))), ("range", whole), ("selectionRange", own), ("data", data),
+    ])
+}
+
+/// Calls, each with what is at the other end under `key`. They stand in `file`, or in that of the caller.
+pub fn Core.calls_json(core: Core, ws: Workspace, calls: [Call], key: str, file: Option<u64>, from: str) -> Vec<str> {
+    let tables = Tables.new()
+    let out: Vec<str> = []
+    for c in calls {
+        let at = file ?? c.id.file
+        let ranges = [tables.range(ws, at, s) for s in c.at]
+        out.push(object_json([(key.clone(), core.call_json(ws, mut tables, c.id, from)), ("fromRanges", list_json(ranges))]))
+    }
+    out
+}
+
+/// What a query found in a program, as the editor lists it.
+pub fn Core.match_json(core: Core, ws: Workspace, mut tables: Tables, m: Match) -> str {
+    let d = ws.decl(m.id)
+    let at = core.place_json(ws, mut tables, Place { file: m.id.file, s: d.name_span.s, e: d.name_span.e })
+    object_json([("name", json_text(d.name)), ("kind", "${kind_number(d.kind)}"), ("containerName", json_text(d.ns)), ("location", at)])
+}
+
+/// The protocol's number for a kind of declaration.
+priv fn kind_number(kind: DeclKind) -> u64 {
+    match kind {
+        .Fn => 12
+        .Struct => 23
+        .Enum => 10
+        .Trait | .Service => 11
+        .Layer => 5
+        .Bundle => 4
+        .Const => 14
+        .Type => 26
+        .Impl => 19
+        .Test | .Prop => 24
+    }
+}

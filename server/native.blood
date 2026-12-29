@@ -38,6 +38,8 @@ priv enum Farewell {
     /// Asked to shut down, or to exit, until then.
     Asked { until: u64 }
     Leaving { until: u64 }
+    /// It is being ended by force.
+    Killed
     Gone
 }
 
@@ -202,9 +204,10 @@ pub fn Native.stop(mut n: Native, now: u64) {
 // Busy with a large project, it hears nothing, and would go on without anybody to report to.
 priv fn Native.kill(mut n: Native) {
     n.orders.push(.Kill { child: n.child })
-    n.farewell = .Gone
+    n.farewell = .Killed
 }
 
+/// Whether no child is left after `stop`.
 pub fn Native.is_stopped(n: Native) -> bool { n.farewell is .Gone }
 
 /// When `tick` has something to do.

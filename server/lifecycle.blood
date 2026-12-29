@@ -1,0 +1,87 @@
+/// The start of a session and its end.
+namespace server
+
+/// How long to wait for the toolchain before we say what we can do, in milliseconds.
+const START_WAIT: u64 = 5000
+
+pub fn Core.initialize(mut core: Core, mut r: Request) -> Option<Outcome> needs { std.sys.Fs } {
+    if r.theirs is .Unasked {
+        r.theirs = .Nothing
+        r.until = core.now + START_WAIT
+        core.begin(r.params)
+    }
+    // Not later than this, however busy it is: what it can do is asked for once it is there.
+    if !core.native.greeted && core.now < r.until {
+        r.wait(r.until)
+        return .None
+    }
+    answered(core.greeting())
+}
+
+priv fn Core.begin(mut core: Core, params: str) needs { std.sys.Fs } {
+    let doc = read_json(params)
+    let root = doc.root()
+    core.client = Client {
+        snippets: json_truthy(root, ["capabilities", "textDocument", "completion", "completionItem", "snippetSupport"]),
+        watches: json_truthy(root, ["capabilities", "workspace", "didChangeWatchedFiles", "dynamicRegistration"]),
+        refreshes_hints: json_truthy(root, ["capabilities", "workspace", "inlayHint", "refreshSupport"]),
+    }
+    if json_truthy(root, ["capabilities", "window", "workDoneProgress"]) { core.progress = .Some(Progress.new("Indexing Blood")) }
+    let folders = uris_in(root, ["workspaceFolders"], "uri")
+    let only = json_str(root, ["rootUri"])
+    if folders.is_empty() && !only.is_empty() { folders.push(path_of(only)) }
+    if !folders.is_empty() { core.root = folders[0].clone() }
+    let sources = sources_of(json_raw_at(root, ["initializationOptions"]))
+    let initial = sources.initial.clone()
+    core.configure(.Some(sources.initial), .Some(sources.latest))
+    let general = with_fields(json_raw_at(root, ["capabilities", "general"]), [("positionEncodings", "[\"utf-16\"]")])
+    let capabilities = with_fields(json_raw_at(root, ["capabilities"]), [("general", general)])
+    core.native.start(with_fields(params, [("initializationOptions", initial), ("capabilities", capabilities)]), core.now)
+    for f in folders { core.checkouts.add_folder(f) }
+}
+
+/// The reply to `initialize`. What the toolchain can do replaces what we can, except for what goes through us.
+priv fn Core.greeting(core: Core) -> str {
+    let theirs = core.native.capabilities.clone()
+    let doc = read_json(theirs)
+    let ours = object_json([
+        ("hoverProvider", "true"), ("definitionProvider", "true"), ("typeDefinitionProvider", "true"), ("implementationProvider", "true"),
+        ("referencesProvider", "true"), ("documentHighlightProvider", "true"), ("documentSymbolProvider", "true"), ("workspaceSymbolProvider", "true"),
+        ("foldingRangeProvider", "true"), ("signatureHelpProvider", "{\"triggerCharacters\":[\"(\",\",\"]}"), ("inlayHintProvider", "true"),
+        ("documentFormattingProvider", "true"), ("documentRangeFormattingProvider", "true"),
+        ("codeActionProvider", "{\"codeActionKinds\":[\"quickfix\",\"refactor.rewrite\"]}"), ("renameProvider", "{\"prepareProvider\":true}"),
+        ("callHierarchyProvider", "true"),
+    ])
+    let triggers = with_all([".", "@"], doc.root(), ["completionProvider", "triggerCharacters"])
+    let commands = with_all(["blood.lintFix"], doc.root(), ["executeCommandProvider", "commands"])
+    let completion = with_fields(json_raw_at(doc.root(), ["completionProvider"]), [("triggerCharacters", triggers), ("resolveProvider", "true")])
+    let workspace = with_fields(json_raw_at(doc.root(), ["workspace"]), [("workspaceFolders", "{\"supported\":true,\"changeNotifications\":true}")])
+    let forced: Vec<(str, str)> = [
+        ("positionEncoding", "\"utf-16\""), ("textDocumentSync", "{\"openClose\":true,\"change\":2,\"save\":{\"includeText\":false}}"),
+        ("completionProvider", completion), ("workspace", workspace), ("executeCommandProvider", "{\"commands\":$commands}"),
+    ]
+    let version = if core.native.version.is_empty() { "" } else { json_text(core.native.version) }
+    object_json([
+        ("serverInfo", object_json([("name", "\"blood\""), ("version", version)])), ("capabilities", with_fields(with_fields(ours, fields_of(theirs)), forced)),
+    ])
+}
+
+/// These strings and those in a list, each once.
+priv fn with_all(some: Vec<str>, root: std.json.DocNode, keys: [str]) -> str {
+    let more = json_at(root, keys, []) { list =>
+        let out: Vec<str> = []
+        let elems = list.elems()
+        while elems.next(list) is .Some(x) { out.push(x.as_str() ?? "") }
+        out
+    }
+    let all = some.clone()
+    for x in move more { if !all.contains(x) { all.push(move x) } }
+    json_strs(all)
+}
+
+/// Not left for `exit`: the editor may end this process right after it.
+pub fn Core.shut_down(mut core: Core) -> Option<Outcome> {
+    core.linter.stop()
+    core.native.stop(core.now)
+    if core.native.is_stopped() { answered("null") } else { .None }
+}

@@ -4,6 +4,7 @@ namespace server.trial
 fn compare(mut tally: Tally, server_path: str, blood: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     let programs = Programs { server: server_path.clone(), blood: server.with_slashes(blood) }
     tally.run("reports an error the way the stand-in does") { dir => try reports(programs, dir) }?
+    tally.run("finds the library beside the toolchain") { dir => try knows_library(programs, dir) }?
     tally.run("fixes a file, and says what it could not fix") { dir => try fixes_really(programs, dir) }?
     tally.run("runs, tests and measures an item by its full name") { dir => try runs(blood, dir) }?
     tally.run("finds what the linter means") { dir => try lints(blood, dir) }?
@@ -28,6 +29,15 @@ fn reports(programs: Programs, dir: str) needs { std.sys.Fs, std.sys.Env, std.sy
     defer Editor.close(move e)
     check_same(e.problems("main.blood", 1)?, "unbound_name 3:20")?
     let _ = e.wait("textDocument/publishDiagnostics") { p => p.contains(js("'message':'helo is not bound; did you mean a.hello")) }?
+}
+
+fn knows_library(programs: Programs, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Wrong } {
+    let e = start(programs, dir, [("main.blood", "namespace a\n\npub fn f(v: Vec<u64>) -> u64 {\n    v.\n}\n"), manifest("a")])?
+    defer Editor.close(move e)
+    // All of the program is read once this has an answer.
+    let _ = e.ask("workspace/symbol", js("{'query':'f'}"))?
+    let list = e.ask("textDocument/completion", e.at("main.blood", 3, 6))?
+    check(list.contains(js("'label':'push'")), list)?
 }
 
 fn fixes_really(programs: Programs, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Wrong } {

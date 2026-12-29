@@ -92,7 +92,6 @@ jobs:
         run: blood run server.trial.main -- "../$PROGRAM"
 
       - name: Compare what it knows about the toolchain with the real one
-        if: runner.os == 'Linux'
         working-directory: server
         run: blood run server.trial.main -- "../$PROGRAM" "$(command -v blood)"
 

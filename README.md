@@ -81,7 +81,7 @@ Use `toolchain`, not Zed's `lsp.blood.binary.path`. Zed runs the latter by itsel
 
 ## How it works
 
-`blood lsp` reports errors and answers some requests, but it has no completion, references, rename or formatting, and goes quiet while the program has errors. The language server in [`server/`](server) runs in front of it. It passes on what `blood lsp` answers and fills in the rest from its own index of your workspace and the standard library. When a later Blood release answers more, those answers win.
+`blood lsp` reports errors and answers some requests, but it has no completion, references, rename or formatting. While a program does not load, for example because of a misspelled name or a missing brace, it only knows the last version that did, and answers nothing if there was none. The language server in [`server/`](server) runs in front of it. It passes on what `blood lsp` answers and fills in the rest from its own index of your workspace and the standard library. When a later Blood release answers more, those answers win.
 
 Names, completion, references and renames stay inside one program. The server finds it as the compiler does: a `workspace.blood` with its members, or the nearest `package.blood`, also when it lies above the folder you opened. A file without either is a program of its own.
 

@@ -1,14 +1,15 @@
 //! Finds (or downloads) the Blood toolchain, starts the language server in `server/` in front of it, and
 //! turns `blood run` tasks into debug sessions.
 
+mod debug;
 mod label;
 mod toolchain;
 
 use std::{env, fs, path::Path};
 use zed_extension_api::{
     self as zed, BuildTaskDefinition, BuildTaskDefinitionTemplatePayload, DebugRequest,
-    DebugScenario, LanguageServerId, LaunchRequest, Os, Result, TaskTemplate, Worktree,
-    serde_json::Value, settings::LspSettings,
+    DebugScenario, LanguageServerId, Os, Result, TaskTemplate, Worktree, serde_json::Value,
+    settings::LspSettings,
 };
 
 /// The language server, written next to the extension's other files because Node cannot read them from here.
@@ -149,27 +150,9 @@ impl zed::Extension for Blood {
         label: String,
         adapter: String,
     ) -> Option<DebugScenario> {
-        let program = Path::new(&task.command).file_stem()?.to_str()?;
-        if program != "blood"
-            || task.args.first().map(String::as_str) != Some("run")
-            || task.args.iter().any(|a| a == "--release")
-        {
-            return None;
-        }
         let (os, _) = zed::current_platform();
-        // One output per source file, so that two projects' `main.blood` do not overwrite each other.
-        let output = match os {
-            Os::Windows => work_path("debug\\$ZED_STEM.exe").ok()?,
-            _ => format!("{}$ZED_DIRNAME/$ZED_STEM", work_path("debug").ok()?),
-        };
-        let mut args: Vec<String> = ["build", "--dev", "--symbols", "-o"]
-            .map(String::from)
-            .into();
-        args.push(output);
-        // Whatever names the program stays; what follows `--` is for the program itself. Zed quotes the arguments
-        // of a build step, but not those of a task, which may bring quotes of their own.
-        let named = task.args.iter().skip(1).take_while(|a| *a != "--");
-        args.extend(named.map(|a| a.trim_matches('"').to_owned()));
+        let dir = work_path("debug").ok()?;
+        let template = debug::build(task, os, &dir, self.off_path.as_deref())?;
         Some(DebugScenario {
             label,
             // GDB does not run on Apple silicon.
@@ -181,13 +164,7 @@ impl zed::Extension for Blood {
             build: Some(BuildTaskDefinition::Template(
                 BuildTaskDefinitionTemplatePayload {
                     locator_name: Some(locator),
-                    template: TaskTemplate {
-                        label: "blood build --dev --symbols".into(),
-                        command: self.off_path.clone().unwrap_or(task.command),
-                        args,
-                        env: task.env,
-                        cwd: task.cwd,
-                    },
+                    template,
                 },
             )),
             config: "{}".into(),
@@ -200,20 +177,7 @@ impl zed::Extension for Blood {
         _locator: String,
         build: TaskTemplate,
     ) -> Result<DebugRequest, String> {
-        let output = build
-            .args
-            .iter()
-            .position(|a| a == "-o")
-            .and_then(|i| build.args.get(i + 1));
-        let program = output
-            .ok_or("the build step does not say where its program goes")?
-            .clone();
-        Ok(DebugRequest::Launch(LaunchRequest {
-            program,
-            cwd: build.cwd,
-            args: Vec::new(),
-            envs: build.env,
-        }))
+        debug::launch(build).map(DebugRequest::Launch)
     }
 }
 

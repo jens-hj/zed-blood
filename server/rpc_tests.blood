@@ -1,0 +1,38 @@
+namespace server.rpc_tests
+
+priv fn all_of(mut inbox: server.Inbox) -> Vec<str> {
+    let out: Vec<str> = []
+    while inbox.next() is .Some(m) { out.push("${m.id}|${m.method}|${m.params}|${m.result}|${m.error}") }
+    out
+}
+
+test "a message is read however it is cut" {
+    let text = "${server.framed(server.question("7", "a/b", "{\"x\":[1, 2]}"))}${server.framed(server.notice("ü", ""))}${server.framed(server.answer("\"p-1\"", "null"))}"
+    for size in [1u64, 2, 7, 1000] {
+        let bytes: [u8] = text
+        let inbox = server.Inbox.new()
+        let got: Vec<str> = []
+        let at: u64 = 0
+        while at < text.len() {
+            inbox.push(bytes[at..std.num.min(at + size, text.len())])
+            at += size
+            got.append_move(all_of(mut inbox))
+        }
+        assert got == ["7|a/b|{\"x\":[1, 2]}||", "|ü|||", "\"p-1\"|||null|"]
+    }
+}
+
+test "what cannot be read is passed over" {
+    let inbox = server.Inbox.new()
+    inbox.push("Content-Type: x\r\n\r\nContent-Length: 5\r\n\r\n{\"a\":Other: 1\r\nCONTENT-LENGTH:2\r\n\r\n{}")
+    assert all_of(mut inbox) == ["||||"]
+}
+
+test "text goes out escaped" {
+    assert server.refusal("1", server.error_json(-32803, "`a`\n\"b\"")) == "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32803,\"message\":\"`a`\\n\\\"b\\\"\"}}"
+}
+
+test "an empty answer is one without items" {
+    for text in ["null", "[]", "{\"items\":[]}", "{\"isIncomplete\":true,\"items\":[]}"] { assert server.is_empty_json(text) }
+    for text in ["{}", "[1]", "{\"items\":[1]}", "0"] { assert !server.is_empty_json(text) }
+}

@@ -1,0 +1,78 @@
+/// Reading and writing the JSON of messages. What is only passed on stays the text it came as.
+namespace server
+
+/// Reads a value. Text that is no JSON reads as null.
+pub fn read_json(text: str) -> std.json.Doc { std.json.Doc.parse(text) catch { std.json.Bad { .. } => std.json.Doc.new() } }
+
+/// What `read` makes of the value below a path of keys, or `other` if there is none.
+pub fn json_at<T: Clone>(root: std.json.DocNode, keys: [str], other: T, read: std.json.DocNode -> T) -> T {
+    if keys.is_empty() { return read(root) }
+    if root.get(keys[0]) is .Some(node) { json_at(node, keys[1..], other, read) } else { other.clone() }
+}
+
+/// A string below a path of keys, or "".
+pub fn json_str(root: std.json.DocNode, keys: [str]) -> str { json_at(root, keys, "") { n => n.as_str() ?? "" } }
+
+/// Whether there is something other than null, false, 0 or "" below a path of keys.
+pub fn json_truthy(root: std.json.DocNode, keys: [str]) -> bool { json_at(root, keys, false, is_truthy) }
+
+priv fn is_truthy(node: std.json.DocNode) -> bool {
+    if node.as_bool() is .Some(yes) { return yes }
+    if node.as_f64() is .Some(n) { return n != 0.0 }
+    !node.is_null() && node.as_str() != .Some("")
+}
+
+/// A value as it was written.
+pub fn json_raw(node: std.json.DocNode) -> str { std.bytes.to_str(node.raw_bytes()) ?? "null" }
+
+/// The value below a path of keys as it was written, or "".
+pub fn json_raw_at(root: std.json.DocNode, keys: [str]) -> str { json_at(root, keys, "", json_raw) }
+
+pub fn json_text(value: str) -> str { std.json.encode(value) }
+
+pub fn json_strs(values: [str]) -> str { "[${std.text.join([json_text(v) for v in values], ",")}]" }
+
+/// Whether an answer says nothing: null, no items, or a list without any.
+pub fn is_empty_json(text: str) -> bool {
+    let doc = read_json(text)
+    let root = doc.root()
+    if root.is_null() || (root.is_array() && root.len() == 0) { return true }
+    if root.get("items") is .Some(items) { items.is_array() && items.len() == 0 } else { false }
+}
+
+pub fn read_position(node: std.json.DocNode) -> Position {
+    let line = if node.get("line") is .Some(n) { n.as_u64() ?? 0 } else { 0 }
+    let character = if node.get("character") is .Some(n) { n.as_u64() ?? 0 } else { 0 }
+    Position { line, character }
+}
+
+pub fn read_range(node: std.json.DocNode) -> Range {
+    let zero = Position { line: 0, character: 0 }
+    let start = if node.get("start") is .Some(n) { read_position(n) } else { zero }
+    let end = if node.get("end") is .Some(n) { read_position(n) } else { start }
+    Range { start, end }
+}
+
+pub fn position_json(at: Position) -> str { "{\"line\":${at.line},\"character\":${at.character}}" }
+
+pub fn range_json(r: Range) -> str { "{\"start\":${position_json(r.start)},\"end\":${position_json(r.end)}}" }
+
+/// Markdown as the protocol wants it.
+pub fn markdown_json(text: str) -> str { "{\"kind\":\"markdown\",\"value\":${json_text(text)}}" }
+
+/// An object of fields that are JSON already. One with an empty value is left out.
+pub fn object_json(fields: [(str, str)]) -> str {
+    let out = "{"
+    for (key, value) in fields {
+        if value.is_empty() { continue }
+        if out.len() > 1 { out.push(",") }
+        out.push(json_text(key))
+        out.push(":")
+        out.push(value)
+    }
+    out.push("}")
+    out
+}
+
+/// A list of values that are JSON already.
+pub fn list_json(items: Vec<str>) -> str { "[${std.text.join(items, ",")}]" }

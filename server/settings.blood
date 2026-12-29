@@ -1,0 +1,49 @@
+/// What the user sets under `lsp.blood`.
+namespace server
+
+@derive(Copy, Eq)
+pub struct Settings {
+    pub lint: bool = true
+    pub format: bool = true
+    /// Which inlay hints to give.
+    pub types: bool = true
+    pub arguments: bool = true
+}
+
+/// The settings in force: the defaults, changed by each source in turn. Whatever does not fit is left out.
+pub fn settings_from(sources: [str]) -> Settings {
+    let now = Settings {}
+    for source in sources {
+        let doc = read_json(source)
+        let root = doc.root()
+        now.lint = flag_at(root, ["lint"], now.lint)
+        now.format = flag_at(root, ["format"], now.format)
+        now.types = flag_at(root, ["inlay_hints", "types"], now.types)
+        now.arguments = flag_at(root, ["inlay_hints", "arguments"], now.arguments)
+    }
+    now
+}
+
+priv fn flag_at(root: std.json.DocNode, keys: [str], now: bool) -> bool {
+    json_at(root, keys, now) { node => node.as_bool() ?? now }
+}
+
+/// Settings may stand below the server's name.
+pub fn own_settings(options: std.json.DocNode) -> str {
+    if options.get("blood") is .Some(own) && !own.is_null() { json_raw(own) } else { json_raw(options) }
+}
+
+/// What settings are computed from: the user's `initialization_options`, and the latest `settings`. "" is neither.
+@derive(Eq, Show, Default)
+pub struct Sources {
+    pub initial: str = ""
+    pub latest: str = ""
+}
+
+/// The two sources in `initializationOptions`: the extension sends both, anything else counts as the former.
+pub fn sources_of(options: str) -> Sources {
+    let doc = read_json(options)
+    let root = doc.root()
+    let .Some(latest) = root.get("settings") else { return Sources { initial: if options.is_empty() { "" } else { own_settings(root) } } }
+    Sources { initial: if root.get("blood") is .Some(own) { own_settings(own) } else { "" }, latest: own_settings(latest) }
+}

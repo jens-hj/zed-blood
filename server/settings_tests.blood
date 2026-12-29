@@ -1,0 +1,26 @@
+namespace server.settings_tests
+
+test "later settings win, and what does not fit is ignored key by key" {
+    let d = server.Settings {}
+    assert server.settings_from([]) == d
+    assert server.settings_from(["null", "", "{}", "3", "\"x\""]) == d
+    assert server.settings_from(["{\"lint\":false}"]) == server.Settings { lint: false, ..d }
+    assert server.settings_from(["{\"lint\":false}", "{\"lint\":true}"]) == d
+    assert server.settings_from(["{\"lint\":false}", "{\"lint\":null,\"format\":false}"]) == server.Settings { lint: false, format: false, ..d }
+    assert server.settings_from(["{\"lint\":\"no\",\"format\":0,\"unknown\":1,\"inlay_hints\":false}"]) == d
+    assert server.settings_from(["{\"inlay_hints\":{\"types\":false}}", "{\"inlay_hints\":{\"arguments\":false}}"]) == server.Settings { types: false, arguments: false, ..d }
+    assert server.settings_from(["{\"inlay_hints\":{\"types\":\"no\",\"arguments\":false}}"]) == server.Settings { arguments: false, ..d }
+}
+
+priv fn shape(options: str) -> str {
+    let s = server.sources_of(options)
+    "${s.initial}|${s.latest}"
+}
+
+test "the first settings come in several shapes" {
+    assert shape("") == "|"
+    assert shape("{\"lint\":false}") == "{\"lint\":false}|"
+    assert shape("{\"blood\":{\"lint\":false}}") == "{\"lint\":false}|"
+    assert shape("{\"blood\":null,\"settings\":{\"lint\":false}}") == "null|{\"lint\":false}"
+    assert shape("{\"blood\":{\"blood\":{\"lint\":true}},\"settings\":null}") == "{\"lint\":true}|null"
+}

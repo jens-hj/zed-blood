@@ -1,0 +1,86 @@
+/// JSON-RPC over a stream of bytes, with the `Content-Length` framing of the language server protocol.
+namespace server
+
+/// A message: each part as the JSON it was written in, "" for what it lacks. `method` is plain text.
+@derive(Default)
+pub struct Message {
+    pub id: str = ""
+    pub method: str = ""
+    pub params: str = ""
+    pub result: str = ""
+    pub error: str = ""
+}
+
+pub const CLOSED: str = "{\"code\":-32099,\"message\":\"connection closed\"}"
+
+/// Bytes on their way to becoming messages.
+pub struct Inbox {
+    priv bytes: std.bytes.Bytes
+    /// Where the next message starts in them.
+    priv at: u64
+    /// How long the message is of which the header has been read.
+    priv need: Option<u64>
+}
+
+pub fn Inbox.new() -> Inbox { Inbox { bytes: std.bytes.Bytes.new(), at: 0, need: .None } }
+
+pub fn Inbox.push(mut inbox: Inbox, chunk: [u8]) { inbox.bytes.push_bytes(chunk) }
+
+/// The next message that is complete. What cannot be read is passed over.
+pub fn Inbox.next(mut inbox: Inbox) -> Option<Message> {
+    loop {
+        let len = inbox.bytes.len()
+        if inbox.need is .None {
+            let end = std.bytes.find(inbox.bytes.view_of(), inbox.at, len, "\r\n\r\n")
+            if end == len { break }
+            inbox.need = content_length(inbox.bytes.view_of()[inbox.at..end])
+            inbox.at = end + 4
+        }
+        let .Some(need) = inbox.need else { continue }
+        if len - inbox.at < need { break }
+        let message = read_message(inbox.bytes.view_of()[inbox.at..inbox.at + need])
+        inbox.at += need
+        inbox.need = .None
+        if message is .Some(_) { return message }
+    }
+    inbox.bytes.consume(inbox.at)
+    inbox.at = 0
+    .None
+}
+
+/// The number behind `Content-Length:`, in any case.
+priv fn content_length(header: [u8]) -> Option<u64> {
+    let text = std.text.lower(std.bytes.to_str(header) ?? "")
+    let name = "content-length:"
+    let at = (try std.text.find(text, name)).ok()?
+    let digits = std.text.trim_view(text[at + name.len()..])
+    let end = std.text.find_byte_from(digits, 0) { b => b < '0' || b > '9' } ?? digits.len()
+    (try std.text.parse_u64(digits[..end])).ok()
+}
+
+priv fn read_message(body: [u8]) -> Option<Message> {
+    let doc = (try std.json.Doc.parse_bytes(body)).ok()?
+    let root = doc.root()
+    .Some(Message {
+        id: json_raw_at(root, ["id"]), method: json_str(root, ["method"]), params: json_raw_at(root, ["params"]),
+        result: json_raw_at(root, ["result"]), error: json_raw_at(root, ["error"]),
+    })
+}
+
+/// Bytes to send for a body.
+pub fn framed(body: str) -> str { "Content-Length: ${body.len()}\r\n\r\n$body" }
+
+/// What nobody answers.
+pub fn notice(method: str, params: str) -> str { "{\"jsonrpc\":\"2.0\",\"method\":${json_text(method)}${params_part(params)}}" }
+
+/// `id` is JSON.
+pub fn question(id: str, method: str, params: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":${json_text(method)}${params_part(params)}}" }
+
+priv fn params_part(params: str) -> str { if params.is_empty() { "" } else { ",\"params\":$params" } }
+
+pub fn answer(id: str, result: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":${if result.is_empty() { "null" } else { result }}}" }
+
+/// `error` is JSON. See `error_json`.
+pub fn refusal(id: str, error: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":$error}" }
+
+pub fn error_json(code: i64, message: str) -> str { "{\"code\":$code,\"message\":${json_text(message)}}" }

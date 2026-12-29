@@ -87,11 +87,11 @@ test('says how far it is when it takes long, and only then', async () => {
   assert.deepEqual(said.map(([kind]) => kind), ['window/workDoneProgress/create'])
 })
 
-test('a program too large for the memory is read as far as it goes', async () => {
+for (const flags of [[], ['--max-semi-space-size=8']]) test(`a program too large for the memory is read as far as it goes ${flags}`, async () => {
   const line = k => `pub fn does_something_${k}(first_argument: std.Vec<u64>, second_argument: str, third: u64) -> std.Option<u64> fails { NotFound } { third }\n`
   const files = Object.fromEntries(Array.from({ length: 1200 }, (_, i) => [`far/d${i % 20}/f${i}.blood`, `namespace far.n${i}\n\n${Array.from({ length: 60 }, (_, k) => line(k)).join('')}`]))
   const main = 'namespace app\n\npub fn near(n: u64) -> u64 { let twice = n * 2\n    twice }\npub fn main() -> u64 { near(1) }\n'
-  const s = await open({ 'app/main.blood': main, 'app/package.blood': PACKAGE, 'far/package.blood': 'Package { name: "far" }\n', 'workspace.blood': 'Workspace { members: ["*"] }\n', ...files }, { node: ['--max-old-space-size=64'] })
+  const s = await open({ 'app/main.blood': main, 'app/package.blood': PACKAGE, 'far/package.blood': 'Package { name: "far" }\n', 'workspace.blood': 'Workspace { members: ["*"] }\n', ...files }, { node: ['--max-old-space-size=64', ...flags] })
   const { message } = await s.until(m => m.method === 'window/showMessage' && /too large/.test(m.params.message), 30_000)
   assert.match(message, /is too large to index whole: [\d,]+ of 1,204 files are read/)
   await assert.rejects(s.ask('textDocument/rename', 4, 24, { newName: 'close' }), /Only [\d,]+ of 1,204 files are indexed/)

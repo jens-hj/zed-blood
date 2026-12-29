@@ -8,8 +8,8 @@ const SLICE = 8
 /** How much of the memory to fill: with files of any kind, and with those near an open one. */
 const FAR = 0.8
 const NEAR = 0.9
-/** V8 reports a limit that is higher than the one for old objects, by what it sets aside for new ones. */
-const YOUNG = 192 << 20
+/** V8 reports a limit that is higher than the one for old objects, by what it sets aside for new ones: three such spaces. */
+const YOUNG = (3 * (/--max-semi-space-size=(\d+)/.exec(process.execArgv.join(' '))?.[1] ?? 64)) << 20
 
 /** Bytes that were still in use the last time V8 cleaned up. What is in use in between is mostly waste. */
 let live = 0

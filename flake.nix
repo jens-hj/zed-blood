@@ -108,7 +108,7 @@
             src = lib.fileset.toSource {
               root = ./.;
               fileset = lib.fileset.unions [
-                ./Cargo.toml ./Cargo.lock ./LICENSE ./extension.toml ./grammar/src ./languages ./server ./snippets ./src
+                ./Cargo.toml ./Cargo.lock ./LICENSE ./extension.toml ./grammar/src ./languages ./snippets ./src
               ];
             };
             cargoDeps = pkgs.rustPlatform.importCargoLock { lockFile = ./Cargo.lock; };

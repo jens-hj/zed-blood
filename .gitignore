@@ -4,3 +4,4 @@ target/
 /dist/
 result
 /server/.told-about-path
+/server/blood-server

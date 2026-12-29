@@ -253,6 +253,7 @@ function tableFunctions(d) {
   const key = show(d.fields[0]?.type)
   const io = 'needs { sql.Db } fails { sql.Error }'
   const text = `namespace ${d.ns}
+struct ${d.name} {}
 fn ${d.name}.find(id: ${key}) -> std.Option<${d.q}> ${io}
 fn ${d.name}.insert(row: ${d.q}) -> i64 ${io}
 fn ${d.name}.update(row: ${d.q}) -> i64 ${io}
@@ -263,7 +264,7 @@ fn ${d.name}.cols_as(alias: str) -> sql.Query
 fn ${d.name}.table_name() -> str
 fn ${d.name}.pk_column() -> str
 fn ${d.name}.create_table_sql(dialect: sql.Dialect) -> str`
-  return parse(text).decls.map(f => Object.assign(f, { file: d.file, ns_: d.ns_, ne: d.ne, s: d.s, e: d.ne, generated: true }))
+  return parse(text).decls.slice(1).map(f => Object.assign(f, { file: d.file, ns_: d.ns_, ne: d.ne, s: d.s, e: d.ne, generated: true }))
 }
 
 /** `std` items marked `@prelude`: the names that resolve bare. */

@@ -42,8 +42,9 @@ export function definition(ws, file, sym) {
   if (sym.kind === 'decl') return place(sym.decl, { s: sym.decl.ns_, e: sym.decl.ne })
   if (sym.kind === 'namespace') {
     const out = []
+    const within = q => q === sym.q || q.startsWith(sym.q + '.')
     for (const f of ws.files.values()) {
-      const first = f.decls.find(d => d.ns === sym.q || d.ns.startsWith(sym.q + '.'))
+      const first = f.decls.find(d => within(d.ns) || within(d.owner))
       if (first) out.push({ path: f.path, s: first.ns_, e: first.ne })
     }
     return out.slice(0, 50)

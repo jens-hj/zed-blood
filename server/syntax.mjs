@@ -216,7 +216,28 @@ export function parse(text) {
   const decls = []
   const manifest = ts[0]?.t === 'Package' || ts[0]?.t === 'Workspace'
   if (!manifest) items(text, ts, 0, ts.length, '', null, decls, docs)
+  fullNames(decls)
   return { text, all, ts, decls, manifest }
+}
+
+const TYPES = new Set(['struct', 'enum', 'type', 'trait', 'service'])
+
+/**
+ * `fn Line.total` belongs to this namespace's `Line`. A dotted name that starts with a small letter is a full path,
+ * unless the namespace has a type of that name: `fn std.text.trim` inside `namespace std`. The type may stand below.
+ */
+function fullNames(decls) {
+  const types = new Set(decls.filter(d => TYPES.has(d.kind) && !d.parent).map(d => `${d.ns}.${d.name}`))
+  const name = d => {
+    if (d.q) return
+    if (d.parent) name(d.parent)
+    const first = d.name.split('.')[0]
+    const full = !d.parent && first !== d.name && !/^[A-Z]/.test(first) && !types.has(`${d.ns}.${first}`)
+    const scope = d.parent ? d.parent.q : full ? '' : d.ns
+    d.q = (scope ? `${scope}.${d.name}` : d.name).replaceAll('r#', '')
+    d.owner = d.q.slice(0, -d.short.replace('r#', '').length - 1)
+  }
+  decls.forEach(name)
 }
 
 function items(text, ts, i, end, ns, parent, decls, docs, depth = 0) {
@@ -251,7 +272,7 @@ function items(text, ts, i, end, ns, parent, decls, docs, depth = 0) {
     }
     if (kw.t === 'namespace') {
       const r = parseType(ts, i + 1, end)
-      ns = r.type?.p ?? ns
+      ns = r.type?.p?.replaceAll('r#', '') ?? ns
       i = Math.max(r.i, i + 1)
       continue
     }
@@ -329,9 +350,6 @@ function item(text, ts, i, end, d, parent, decls, docs, depth) {
   d.ns_ = last.s
   d.ne = last.e
   d.short = last.t
-  const scope = parent ? parent.q : d.ns
-  d.q = scope ? `${scope}.${d.name}` : d.name
-  d.owner = d.q.slice(0, -d.short.length - 1)
   if (parent) d.parent = parent
   const tp = parseTparams(ts, i)
   d.tparams = tp.tparams

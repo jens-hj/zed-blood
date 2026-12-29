@@ -15,12 +15,23 @@ const RELEASES: &str = "https://github.com/jens-hj/zed-blood/releases/download";
 const VERSION: &str = "0.1.0";
 
 /// What the programs of that release hash to (SHA-256), as its workflow prints them. Nothing else is ever run.
-/// Empty until there is a release.
 const PROGRAMS: &[(&str, &str)] = &[
-    ("blood-server-linux-arm64", ""),
-    ("blood-server-linux-x86_64", ""),
-    ("blood-server-macos-arm64", ""),
-    ("blood-server-windows-x86_64.exe", ""),
+    (
+        "blood-server-linux-arm64",
+        "791ba838135689b5c2ae6417756cd7a11920d74ebea8c237db832eedee274c34",
+    ),
+    (
+        "blood-server-linux-x86_64",
+        "ee72c03b0f8ee8a0f96bb2349f9c625750293f615c8c6115373f37ceec90d320",
+    ),
+    (
+        "blood-server-macos-arm64",
+        "1e68dd1194103c4d7b4edbde509b5d71c16c66d0cc13ec4645328b87a4ec4299",
+    ),
+    (
+        "blood-server-windows-x86_64.exe",
+        "783834d5dbf1b33bc1adf49263f5e3ecd8eb8794c7b63d5bf96d15ed3463ec15",
+    ),
 ];
 
 /// Where programs are kept, and what the server itself puts beside them.
@@ -165,7 +176,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "there is no release yet: enable this with the first hashes"]
     fn has_a_program_for_every_platform_of_the_toolchain() {
         for (os, architecture) in [
             (Os::Linux, Architecture::X8664),

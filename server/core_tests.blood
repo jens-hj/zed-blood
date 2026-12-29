@@ -1,141 +1,15 @@
-/// The core as the editor and the toolchain see it. Files are in memory, what is to be read is read at once, and time
-/// is what a test says it is.
+/// A session with the editor and the toolchain, step by step.
 namespace server.core_tests
-
-struct Bench {
-    core: server.Core
-    now: u64 = 0
-    /// What the editor and the toolchain were told, and the commands to run.
-    said: Vec<str> = []
-    told: Vec<str> = []
-    lints: Vec<str> = []
-    lookups: Vec<str> = []
-    left: Option<u8> = .None
-    asked: u64 = 0
-}
-
-/// JSON with ' for ".
-fn js(text: str) -> str { text.replace("'", "\"") }
-
-fn Bench.new() -> Bench {
-    Bench {
-        core: server.Core.new(server.Setup { blood: "/bin/blood", args: ["lsp"], dir: "/", home: "/home", path: ["/bin"], told: "/told", width: 1 }),
-    }
-}
-
-fn Bench.hear(mut b: Bench, move event: server.Event) needs { std.sys.Fs } {
-    b.core.step(move event, b.now)
-    while !b.core.jobs.is_empty() {
-        for job in move std.mem.take(mut b.core.jobs) {
-            match move job {
-                .Say { text } => b.said.push(text)
-                .Native { order, .. } => match order {
-                    .Start { child } => b.told.push("start $child")
-                    .Tell { text, .. } => b.told.push(text.clone())
-                    .Kill { child } => b.told.push("kill $child")
-                }
-                .Lint { command } => b.lints.push(std.text.join(command.args, " "))
-                .StopLint { id } => b.lints.push("stop $id")
-                .Manual { name, .. } => b.lookups.push(name)
-                .Work { work } => b.core.step(.Done { done: server.do_work(move work) }, b.now)
-                .Leave { code } => { b.left = .Some(code) }
-            }
-        }
-        if b.core.restless { b.core.step(.Tick, b.now) }
-    }
-}
-
-/// Lets time pass.
-fn Bench.wait(mut b: Bench, ms: u64) needs { std.sys.Fs } {
-    let until = b.now + ms
-    while b.core.next_at() is .Some(at) && at <= until {
-        b.now = std.num.max(at, b.now)
-        b.hear(.Tick)
-    }
-    b.now = until
-}
-
-fn Bench.notify(mut b: Bench, method: str, params: str) needs { std.sys.Fs } {
-    b.hear(.Editor { message: server.Message { method: "$method", params: js(params) } })
-}
-
-/// Asks something. `reply` has the answer.
-fn Bench.ask(mut b: Bench, method: str, params: str) -> u64 needs { std.sys.Fs } {
-    b.asked += 1
-    b.hear(.Editor { message: server.Message { id: "${b.asked}", method: "$method", params: js(params) } })
-    b.asked
-}
-
-/// Every answer to a question, without what each has.
-fn Bench.reply(b: Bench, id: u64) -> Vec<str> {
-    let head = js("{'jsonrpc':'2.0','id':$id,'")
-    ["${m[head.len()..]}".replace("\"", "'") for m in b.said if m.starts_with(head)]
-}
-
-/// What the editor was told with a method, and what the toolchain was.
-fn Bench.heard(b: Bench, method: str) -> Vec<str> { parameters(b.said, method) }
-
-fn Bench.passed(b: Bench, method: str) -> Vec<str> { parameters(b.told, method) }
-
-fn parameters(messages: [str], method: str) -> Vec<str> {
-    let out: Vec<str> = []
-    for m in messages {
-        let doc = server.read_json(m)
-        if server.json_str(doc.root(), ["method"]) == method { out.push(server.json_raw_at(doc.root(), ["params"]).replace("\"", "'")) }
-    }
-    out
-}
-
-/// The toolchain answers its question with this number.
-fn Bench.native(mut b: Bench, question: u64, result: str) needs { std.sys.Fs } {
-    b.hear(.Native { child: 1, message: server.Message { id: "\"proxy-$question\"", result: js(result) } })
-}
-
-/// The number of the last question the toolchain got.
-fn Bench.last(b: Bench) -> u64 {
-    let n: u64 = 0
-    for m in b.told {
-        let doc = server.read_json(m)
-        let id = server.json_str(doc.root(), ["id"])
-        if id.starts_with("proxy-") { n = (try std.text.parse_u64(id[6..])).ok() ?? n }
-    }
-    n
-}
-
-/// A session in `/p`, in front of a toolchain that can do this.
-fn started(capabilities: str, more: str) -> Bench needs { std.sys.Fs } {
-    let b = Bench.new()
-    let _ = b.ask("initialize", "{'rootUri':'file:///p'$more}")
-    b.native(1, "{'serverInfo':{'version':'9'},'capabilities':$capabilities}")
-    b.notify("initialized", "{}")
-    b
-}
-
-fn write(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all(server.dir_of(path))?
-    std.sys.write_text(path, text)?
-}
-
-fn Bench.open(mut b: Bench, path: str, text: str) needs { std.sys.Fs } {
-    let params = "{\"textDocument\":{\"uri\":\"file://$path\",\"languageId\":\"blood\",\"version\":1,\"text\":${server.json_text(text)}}}"
-    b.hear(.Editor { message: server.Message { method: "textDocument/didOpen", params } })
-}
-
-/// Types something in line `line`, in place of `width` characters.
-fn Bench.typed(mut b: Bench, path: str, line: u64, at: u64, width: u64, text: str) needs { std.sys.Fs } {
-    let range = "{'start':{'line':$line,'character':$at},'end':{'line':$line,'character':${at + width}}}"
-    b.notify("textDocument/didChange", "{'textDocument':{'uri':'file://$path','version':2},'contentChanges':[{'range':$range,'text':'$text'}]}")
-}
 
 const DOC: str = "'textDocument':{'uri':'file:///p/a.blood'}"
 const AT: str = "'position':{'line':0,'character':0}"
 
 test "says what both can do, once the toolchain has started" {
     provide { std.sys.MemFs } {
-        let b = Bench.new()
+        let b = server.bench_tests.Bench.new()
         let id = b.ask("initialize", "{'rootUri':'file:///p','capabilities':{'general':{'x':1}},'initializationOptions':{'blood':{'lint':false},'settings':{}}}")
-        assert b.told[0] == "start 1" && b.told[1].contains(js("'general':{'x':1,'positionEncodings':['utf-16']}"))
-        assert b.told[1].contains(js("'initializationOptions':{'lint':false}"))
+        assert b.told[0] == "start 1" && b.told[1].contains(server.bench_tests.js("'general':{'x':1,'positionEncodings':['utf-16']}"))
+        assert b.told[1].contains(server.bench_tests.js("'initializationOptions':{'lint':false}"))
         b.wait(4000)
         assert b.reply(id) == []
         b.native(1, "{'serverInfo':{'version':'9'},'capabilities':{'hoverProvider':{'x':1},'completionProvider':{'triggerCharacters':[':','.']},'executeCommandProvider':{'commands':['go']}}}")
@@ -149,7 +23,7 @@ test "says what both can do, once the toolchain has started" {
 
 test "does not wait for ever for a toolchain that is silent or not there" {
     provide { std.sys.MemFs } {
-        let silent = Bench.new()
+        let silent = server.bench_tests.Bench.new()
         let id = silent.ask("initialize", "{}")
         silent.wait(4999)
         assert silent.reply(id) == []
@@ -163,7 +37,7 @@ test "does not wait for ever for a toolchain that is silent or not there" {
         silent.native(silent.last(), "[{'uri':'x'}]")
         assert silent.reply(where) == ["result':[{'uri':'x'}]}"]
 
-        let missing = Bench.new()
+        let missing = server.bench_tests.Bench.new()
         let first = missing.ask("initialize", "{}")
         missing.hear(.NativeGone { child: 1, reason: "spawn /bin/blood ENOENT", said: "", hopeless: true })
         assert missing.reply(first).len() == 1 && missing.heard("window/showMessage").len() == 1
@@ -173,14 +47,14 @@ test "does not wait for ever for a toolchain that is silent or not there" {
 
 test "passes on what it does not know" {
     provide { std.sys.MemFs } {
-        let b = started("{}", "")
+        let b = server.bench_tests.started("{}", "")
         let good = b.ask("blood/think", "{'x':1}")
         assert b.passed("blood/think") == ["{'x':1}"]
         let n = b.last()
         b.wait(100_000)
         b.native(n, "7")
         let bad = b.ask("blood/think", "{}")
-        b.hear(.Native { child: 1, message: server.Message { id: "\"proxy-${b.last()}\"", error: js("{'code':5,'message':'no'}") } })
+        b.hear(.Native { child: 1, message: server.Message { id: "\"proxy-${b.last()}\"", error: server.bench_tests.js("{'code':5,'message':'no'}") } })
         let lost = b.ask("blood/think", "{}")
         b.hear(.NativeGone { child: 1, reason: "blood lsp stopped (3)", said: "", hopeless: false })
         let late = b.ask("blood/think", "{}")
@@ -191,13 +65,13 @@ test "passes on what it does not know" {
         b.hear(.Native { child: 2, message: server.Message { id: "4", method: "workspace/configuration", params: "[]" } })
         assert b.heard("workspace/configuration") == ["[]"]
         b.hear(.Editor { message: server.Message { id: "\"proxy-1\"", result: "[1]" } })
-        assert b.told[b.told.len() - 1] == js("{'jsonrpc':'2.0','id':4,'result':[1]}")
+        assert b.told[b.told.len() - 1] == server.bench_tests.js("{'jsonrpc':'2.0','id':4,'result':[1]}")
     }
 }
 
 test "the toolchain's answer wins unless it is empty" {
     provide { std.sys.MemFs } {
-        let b = started("{'definitionProvider':true}", "")
+        let b = server.bench_tests.started("{'definitionProvider':true}", "")
         b.open("/p/a.blood", "namespace a\n")
         let full = b.ask("textDocument/definition", "{$DOC,$AT}")
         b.native(b.last(), "{'uri':'x'}")
@@ -214,7 +88,7 @@ test "the toolchain's answer wins unless it is empty" {
         b.wait(1000)
         assert b.reply(slow) == ["result':[]}"]
         // A folding that we know does not wait for one that may come.
-        let f = started("{'foldingRangeProvider':true,'documentFormattingProvider':true}", "")
+        let f = server.bench_tests.started("{'foldingRangeProvider':true,'documentFormattingProvider':true}", "")
         f.open("/p/a.blood", "namespace a\nfn f() {\na()\n}\n")
         let ours = f.ask("textDocument/formatting", "{$DOC,'options':{}}")
         f.native(f.last(), "null")
@@ -224,7 +98,7 @@ test "the toolchain's answer wins unless it is empty" {
 
 test "a cancelled request is answered at once, and only once" {
     provide { std.sys.MemFs } {
-        let b = started("{'definitionProvider':true}", "")
+        let b = server.bench_tests.started("{'definitionProvider':true}", "")
         b.open("/p/a.blood", "namespace a\n")
         let id = b.ask("textDocument/definition", "{$DOC,$AT}")
         let n = b.last()
@@ -239,7 +113,7 @@ test "a cancelled request is answered at once, and only once" {
 
 test "merges a burst of edits into one text for the toolchain" {
     provide { std.sys.MemFs } {
-        let b = started("{'hoverProvider':true}", "")
+        let b = server.bench_tests.started("{'hoverProvider':true}", "")
         b.open("/p/a.blood", "namespace a\nx😀y\n")
         b.typed("/p/a.blood", 1, 3, 1, "a")
         b.wait(100)
@@ -262,7 +136,7 @@ fn lines(from: u64, to: u64) -> str {
 
 test "formats what is asked for" {
     provide { std.sys.MemFs } {
-        let b = started("{}", "")
+        let b = server.bench_tests.started("{}", "")
         b.open("/p/a.blood", "namespace a\nfn f() {\na()\nb()\nc()\n}\n")
         let one = b.ask("textDocument/rangeFormatting", lines(3, 3))
         assert b.reply(one) == ["result':[{'range':{'start':{'line':3,'character':0},'end':{'line':4,'character':0}},'newText':'    b()\\n'}]}"]
@@ -280,20 +154,14 @@ const CODE: str = "namespace a\nfn f() {\n    let unused = 1\n}\n"
 
 /// What a lint run prints about `unused`.
 fn finding(fixable: bool) -> str {
-    js("{'findings':[{'rule':'unused_local','message':'never read','severity':'warning','fixable':$fixable,'site':{'kind':'expr'},'span':{'file':'a.blood','byte_lo':29,'byte_hi':35}}]}")
-}
-
-/// The compiler finds an error in the first line.
-fn Bench.compile(mut b: Bench) needs { std.sys.Fs } {
-    let list = "[{'range':{'start':{'line':0,'character':0},'end':{'line':0,'character':3}},'code':'bad','message':'m'}]"
-    b.hear(.Native { child: 1, message: server.Message { method: "textDocument/publishDiagnostics", params: js("{'uri':'file:///p/a.blood','diagnostics':$list}") } })
+    server.bench_tests.js("{'findings':[{'rule':'unused_local','message':'never read','severity':'warning','fixable':$fixable,'site':{'kind':'expr'},'span':{'file':'a.blood','byte_lo':29,'byte_hi':35}}]}")
 }
 
 test "joins compiler errors with lint findings, which move with edits" {
     provide { std.sys.MemFs } {
-        write("/p/package.blood", "Package { name: \"a\" }")?
-        write("/p/a.blood", CODE)?
-        let b = started("{}", "")
+        server.bench_tests.write("/p/package.blood", "Package { name: \"a\" }")?
+        server.bench_tests.write("/p/a.blood", CODE)?
+        let b = server.bench_tests.started("{}", "")
         b.open("/p/a.blood", CODE)
         b.compile()
         assert b.heard("textDocument/publishDiagnostics").len() == 1
@@ -322,16 +190,16 @@ test "joins compiler errors with lint findings, which move with edits" {
 
 test "the lint fix command rewrites the saved file and refuses an unsaved one" {
     provide { std.sys.MemFs } {
-        write("/p/package.blood", "Package { name: \"a\" }")?
-        write("/p/a.blood", CODE)?
-        let b = started("{}", ",'initializationOptions':{'lint':true}")
+        server.bench_tests.write("/p/package.blood", "Package { name: \"a\" }")?
+        server.bench_tests.write("/p/a.blood", CODE)?
+        let b = server.bench_tests.started("{}", ",'initializationOptions':{'lint':true}")
         b.open("/p/a.blood", CODE)
         let command = "{'command':'blood.lintFix','arguments':['file:///p/a.blood']}"
         let good = b.ask("workspace/executeCommand", command)
         b.wait(0)
         assert b.lints == ["lint --json --fix /p/a.blood"] && b.reply(good) == []
-        write("/p/a.blood", "namespace a\nfn f() {\n}\n")?
-        b.hear(.Linted { printed: js("{'ok':true,'lint':{'findings':[]}}") })
+        server.bench_tests.write("/p/a.blood", "namespace a\nfn f() {\n}\n")?
+        b.hear(.Linted { printed: server.bench_tests.js("{'ok':true,'lint':{'findings':[]}}") })
         assert b.reply(good) == ["result':null}"]
         // Once the editor shows what the fix wrote, that is linted.
         b.typed("/p/a.blood", 2, 0, 18, "")
@@ -348,7 +216,7 @@ test "the lint fix command rewrites the saved file and refuses an unsaved one" {
         assert b.reply(same) == ["result':null}"] && b.heard("window/showMessage") == ["{'type':3,'message':'1 finding has no automatic fix.'}"]
         let broken = b.ask("workspace/executeCommand", command)
         b.wait(0)
-        b.hear(.Linted { printed: js("{'ok':false,'diagnostics':['no such name\\n --> here']}") })
+        b.hear(.Linted { printed: server.bench_tests.js("{'ok':false,'diagnostics':['no such name\\n --> here']}") })
         assert b.reply(broken) == ["error':{'code':-32803,'message':'`blood lint --fix` failed. no such name'}}"]
         b.typed("/p/a.blood", 0, 0, 0, "/")
         let unsaved = b.ask("workspace/executeCommand", command)
@@ -358,12 +226,12 @@ test "the lint fix command rewrites the saved file and refuses an unsaved one" {
 
 test "asks to hear of files, and says once that the shell does not find the toolchain" {
     provide { std.sys.MemFs } {
-        write("/bin/other", "")?
-        let b = started("{}", ",'capabilities':{'workspace':{'didChangeWatchedFiles':{'dynamicRegistration':true}}}")
+        server.bench_tests.write("/bin/other", "")?
+        let b = server.bench_tests.started("{}", ",'capabilities':{'workspace':{'didChangeWatchedFiles':{'dynamicRegistration':true}}}")
         assert b.heard("client/registerCapability").len() == 1
         // `/bin/blood` is not there at all, which is said elsewhere.
         assert b.heard("window/showMessage") == []
-        write("/bin/blood", "")?
+        server.bench_tests.write("/bin/blood", "")?
         b.core.setup.path = ["", "/usr/bin"]
         b.notify("initialized", "{}")
         assert b.heard("window/showMessage")[0].contains("needs `blood` on your PATH. Add /bin to it.")
@@ -374,10 +242,10 @@ test "asks to hear of files, and says once that the shell does not find the tool
 
 test "a fresh child gets every open document, and a program that asks for another one is mentioned once" {
     provide { std.sys.MemFs } {
-        write("/p/package.blood", "Package { name: \"a\", toolchain: \"v8\" }")?
-        write("/home/default/share/skill/std.sig", "")?
-        write("/p/a.blood", "namespace a\n")?
-        let b = started("{}", "")
+        server.bench_tests.write("/p/package.blood", "Package { name: \"a\", toolchain: \"v8\" }")?
+        server.bench_tests.write("/home/default/share/skill/std.sig", "")?
+        server.bench_tests.write("/p/a.blood", "namespace a\n")?
+        let b = server.bench_tests.started("{}", "")
         b.open("/p/a.blood", "namespace a\n")
         assert b.heard("window/logMessage") == ["{'type':2,'message':'blood: /p asks for toolchain v8, but 9 is running. Open that folder, or set the `toolchain` setting.'}"]
         b.hear(.NativeGone { child: 1, reason: "blood lsp stopped (3)", said: "oh\nno\n", hopeless: false })
@@ -386,7 +254,7 @@ test "a fresh child gets every open document, and a program that asks for anothe
         b.wait(1000)
         assert b.told.contains("start 2")
         let hello = b.last()
-        b.hear(.Native { child: 2, message: server.Message { id: "\"proxy-$hello\"", result: js("{'serverInfo':{'version':'9'},'capabilities':{}}") } })
+        b.hear(.Native { child: 2, message: server.Message { id: "\"proxy-$hello\"", result: server.bench_tests.js("{'serverInfo':{'version':'9'},'capabilities':{}}") } })
         let opened = b.passed("textDocument/didOpen")
         assert opened.len() == 2 && opened[1].contains("'version':2,'text':'/namespace a\\n'")
         assert b.passed("textDocument/didChange") == [] && b.heard("window/logMessage").len() == 2
@@ -395,7 +263,7 @@ test "a fresh child gets every open document, and a program that asks for anothe
 
 test "leaves after the toolchain has" {
     provide { std.sys.MemFs } {
-        let b = started("{}", "")
+        let b = server.bench_tests.started("{}", "")
         let id = b.ask("shutdown", "null")
         assert b.passed("shutdown") == ["null"] && b.reply(id) == []
         b.native(b.last(), "null")
@@ -405,7 +273,7 @@ test "leaves after the toolchain has" {
         b.notify("exit", "")
         assert b.left == .Some(0)
         // One that hears nothing is ended by force.
-        let deaf = started("{}", "")
+        let deaf = server.bench_tests.started("{}", "")
         deaf.hear(.Leave)
         deaf.wait(1300)
         assert deaf.told[deaf.told.len() - 1] == "kill 1" && deaf.left is .None
@@ -416,10 +284,10 @@ test "leaves after the toolchain has" {
 
 test "asks the toolchain about a library item once" {
     provide { std.sys.MemFs } {
-        write("/home/default/share/skill/std.sig", "fn std.Vec.push<T>(mut v: std.Vec<T>, move x: T)\n")?
-        write("/p/package.blood", "Package { name: \"a\" }")?
-        write("/p/a.blood", "namespace a\n")?
-        let b = started("{}", "")
+        server.bench_tests.write("/home/default/share/skill/std.sig", "fn std.Vec.push<T>(mut v: std.Vec<T>, move x: T)\n")?
+        server.bench_tests.write("/p/package.blood", "Package { name: \"a\" }")?
+        server.bench_tests.write("/p/a.blood", "namespace a\n")?
+        let b = server.bench_tests.started("{}", "")
         b.open("/p/a.blood", "namespace a\n")
         let item = "{'label':'push','data':{'q':'std.Vec.push','path':'/p/a.blood'}}"
         let first = b.ask("completionItem/resolve", item)
@@ -437,10 +305,10 @@ test "asks the toolchain about a library item once" {
 
 test "a program too large for the memory is mentioned once" {
     provide { std.sys.MemFs } {
-        write("/p/package.blood", "Package { name: \"a\" }")?
-        write("/p/a.blood", "namespace a\n")?
-        write("/p/b.blood", "namespace a\n")?
-        let b = Bench.new()
+        server.bench_tests.write("/p/package.blood", "Package { name: \"a\" }")?
+        server.bench_tests.write("/p/a.blood", "namespace a\n")?
+        server.bench_tests.write("/p/b.blood", "namespace a\n")?
+        let b = server.bench_tests.Bench.new()
         b.core.memory = 95
         let _ = b.ask("initialize", "{'rootUri':'file:///p'}")
         let said = b.heard("window/showMessage")
@@ -450,7 +318,7 @@ test "a program too large for the memory is mentioned once" {
 
 test "a message that says nothing is logged, and the next one works" {
     provide { std.sys.MemFs } {
-        let b = started("{}", "")
+        let b = server.bench_tests.started("{}", "")
         for method in ["textDocument/didOpen", "textDocument/didChange", "workspace/didChangeWatchedFiles", "workspace/didChangeWorkspaceFolders"] { b.notify(method, "null") }
         assert b.heard("window/logMessage")[0].contains("textDocument/didOpen failed")
         for method in ["textDocument/hover", "textDocument/rename", "textDocument/formatting", "callHierarchy/incomingCalls", "completionItem/resolve", "workspace/executeCommand"] {

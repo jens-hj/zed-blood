@@ -21,7 +21,7 @@ pub fn uri_of(path: str) -> str {
     if !path.starts_with("/") { out.push_str("/") }
     let bytes: [u8] = path
     for b in bytes {
-        if is_plain(b) { out.push_byte(b) } else {
+        if is_uri_safe(b) { out.push_byte(b) } else {
             out.push_byte('%')
             out.push_byte(hex_digit(b >> 4))
             out.push_byte(hex_digit(b & 15))
@@ -36,7 +36,7 @@ pub fn with_slashes(path: str) -> str { if is_windows() { path.replace("\\", "/"
 pub fn is_windows() -> bool { std.path.host_flavor() is .Windows }
 
 /// Whether a byte stands for itself in the path of a URL.
-priv fn is_plain(b: u8) -> bool {
+priv fn is_uri_safe(b: u8) -> bool {
     match b {
         '"' | '#' | '%' | '<' | '>' | '?' | '[' | '\\' | ']' | '^' | '`' | '{' | '|' | '}' | '~' => false
         _ => b > ' ' && b < 0x7F

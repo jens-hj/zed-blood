@@ -48,7 +48,7 @@ function argumentNames(infer, file, d, from, to, out) {
       const neg = ts[j].t === '-' ? 1 : 0
       const x = ts[j + neg]
       const next = ts[j + neg + 1]
-      if ((x.k === 'num' || (x.k === 'id' && (x.t === 'true' || x.t === 'false'))) && (next.t === ',' || next.t === ')')) literals.push([n, ts[j]])
+      if ((x?.k === 'num' || (x?.k === 'id' && (x.t === 'true' || x.t === 'false'))) && (next?.t === ',' || next?.t === ')')) literals.push([n, ts[j]])
       while (j < close - 1 && ts[j].t !== ',') j = ts[j].k === 'p' && '([{'.includes(ts[j].t) ? skip(ts, j, close) : j + 1
       j++
     }

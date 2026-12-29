@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { codeActions } from '../actions.mjs'
+import * as calls from '../calls.mjs'
 import { complete, signatureHelp } from '../complete.mjs'
 import { format } from '../format.mjs'
 import { inlayHints } from '../hints.mjs'
@@ -58,7 +59,11 @@ function everything(ws, file, offset) {
   complete(ws, file, offset, true)
   signatureHelp(ws, file, offset)
   nav.hover(ws, file, offset)
-  nav.definition(ws, file, symbolAt(ws, file, offset))
+  const sym = symbolAt(ws, file, offset)
+  nav.definition(ws, file, sym)
+  const { sure } = sym ? nav.referencesIn(ws, file, sym) : { sure: [] }
+  const d = calls.prepare(ws, file, offset)
+  if (d) calls.incoming(ws, d, sure), calls.outgoing(ws, d)
   nav.typeDefinition(ws, file, offset)
   nav.implementations(ws, file, offset)
   nav.documentSymbols(file, table)
@@ -70,6 +75,14 @@ function everything(ws, file, offset) {
   const e = Math.min(offset + 9, text.length)
   for (const code of codes) for (const message of messages) codeActions(ws, file, offset, e, [{ raw: {}, code, message, s: offset, e }])
 }
+
+test('no feature throws on a call that is the last thing in the file', () => {
+  for (const end of ['go(', 'go(-', 'go(1', 'go(-1', 'go(1, -2', 'go(1, true', 'go(n: ', 'go([.A, ', 'let .A = ', 'let .']) {
+    const source = `namespace a\nenum E { A, B }\nfn go(num: u64, neg: i64) {}\nfn f() {\n    ${end}`
+    const { ws, file } = project(source)
+    assert.doesNotThrow(() => everything(ws, file, source.length), end)
+  }
+})
 
 test('no feature throws on code that was cut, doubled or left out at random', () => {
   const source = `${SHOP}

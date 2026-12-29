@@ -15,6 +15,7 @@ use zed_extension_api::{
 /// The language server, written next to the extension's other files because Node cannot read them from here.
 const SERVER: &[(&str, &str)] = &[
     ("actions.mjs", include_str!("../server/actions.mjs")),
+    ("checkouts.mjs", include_str!("../server/checkouts.mjs")),
     ("complete.mjs", include_str!("../server/complete.mjs")),
     ("format.mjs", include_str!("../server/format.mjs")),
     ("hints.mjs", include_str!("../server/hints.mjs")),

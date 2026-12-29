@@ -178,7 +178,14 @@ priv fn Code.walk_name(c: Code, i: u64, to: u64, at: u64, mut w: Walk, mut cx: C
             let colon = c.find(i + 1, kw, .Colon)
             let item = if colon is .Some(k) { parse_type(c.text, c.ts, k + 1, kw).0 } else { c.ws.item_of(source.ty) }
             let names = c.pattern(i + 1, colon ?? kw, item, cx)
-            if c.find(source.next, to, .OpenBrace) is .Some(open) { w.body = .Some(Body { at: open, names }) }
+            if c.find(source.next, to, .OpenBrace) is .Some(open) {
+                w.body = .Some(Body { at: open, names })
+            } else {
+                // Still without a body: the names are there, but nothing sees them.
+                let mark = cx.locals.len()
+                cx.bind_all(names)
+                cx.leave(mark)
+            }
             return kw
         }
         .Match => {

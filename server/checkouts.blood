@@ -37,6 +37,8 @@ pub struct Checkout {
     priv surveyed: bool = false
     /// Whether it is among those that the user waits for.
     priv listed: bool = false
+    /// Whether it is part of the progress that the editor shows.
+    priv counted: bool = false
     /// The signatures it has, and whether better ones are on their way.
     priv library: Option<(str, Vec<str>)> = .None
     priv fetching: bool = false
@@ -455,14 +457,14 @@ priv fn Checkouts.take_survey(mut cs: Checkouts, i: u64, move found: Survey) {
     cs.all[i].finish(mut cs.news)
 }
 
-/// How many files there are to read in the programs that are being read, and how many of them have been.
-pub fn Checkouts.progress(cs: Checkouts) -> Option<(u64, u64)> {
+/// How many files there are to read, and how many of them have been. A program that has been read counts until all are.
+pub fn Checkouts.progress(mut cs: Checkouts) -> Option<(u64, u64)> {
+    let busy = cs.all.any { c => c.listed && c.busy }
     let done: u64 = 0
     let total: u64 = 0
-    let busy = false
-    for c in cs.all {
-        if !c.listed || !c.busy { continue }
-        busy = true
+    for c in mut cs.all {
+        c.counted = busy && (c.counted || (c.listed && c.busy))
+        if !c.counted { continue }
         done += c.total - std.num.min(c.left(), c.total)
         total += c.total
     }

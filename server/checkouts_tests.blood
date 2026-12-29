@@ -186,6 +186,21 @@ test "programs are looked for three levels down, not where builds go" {
     }
 }
 
+test "the progress counts programs that have been read until all are" {
+    provide { std.sys.MemFs } {
+        place([("/p/a/package.blood", PACKAGE), ("/p/a/x.blood", ""), ("/p/b/package.blood", PACKAGE), ("/p/b/x.blood", ""), ("/p/b/y.blood", "")])?
+        let cs = started()
+        cs.add_folder("/p/a")
+        cs.add_folder("/p/b")
+        let seen: Vec<(u64, u64)> = []
+        while cs.next_work(0) is .Some(work) {
+            let _ = cs.take(server.do_work(move work))
+            if cs.progress() is .Some(now) && (seen.is_empty() || seen[seen.len() - 1] != now) { seen.push(now) }
+        }
+        assert seen == [(0, 0), (0, 2), (2, 2), (2, 5)] && cs.progress() is .None
+    }
+}
+
 test "a program too large for the memory is read as far as it goes" {
     provide { std.sys.MemFs } {
         place([("/w/workspace.blood", workspace(["*"])), ("/w/a/package.blood", PACKAGE), ("/w/b/package.blood", PACKAGE), ("/w/b/x.blood", "")])?

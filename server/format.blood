@@ -1,0 +1,310 @@
+/// A formatter that only moves whitespace at the edges of lines: indentation, trailing space, runs of blank lines and
+/// the final line break. Blood has no official style tool yet, so what is inside a line stays as written.
+namespace server
+
+/// A bracket that is still open.
+@derive(Copy)
+priv struct Bracket {
+    word: Word
+    /// Its token, and that of the `=>` when it opens `{ x =>`.
+    at: u64
+    arrow: Option<u64>
+    /// The line that what is inside is indented from, and the one where the statement around it starts.
+    line: u64
+    statement: u64
+    /// Whether code follows it on its line, so that what is inside keeps its place relative to that line.
+    hangs: bool
+}
+
+/// A text as lines of tokens.
+priv struct Sheet {
+    all: Vec<Token>
+    /// Where each line starts, and one past the end.
+    starts: Vec<u64>
+    /// Per line its first token.
+    first: Vec<Option<u64>>
+    /// Per line the string that began further up and still goes on.
+    inside: Vec<Option<u64>>
+    /// Per token the first `=>` from there on.
+    arrows: Vec<Option<u64>>
+}
+
+priv fn read_sheet(text: str) -> Sheet {
+    let all = lex(text).tokens
+    let starts: Vec<u64> = [0]
+    for i in 0..text.len() { if text.byte(i) == '\n' { starts.push(i + 1) } }
+    let count = starts.len()
+    starts.push(text.len() + 1)
+    let first: Vec<Option<u64>> = Vec.filled(count, .None)
+    let inside: Vec<Option<u64>> = Vec.filled(count, .None)
+    let line: u64 = 0
+    for i in 0..all.len() {
+        let t = all[i]
+        while starts[line + 1] <= t.s { line += 1 }
+        if first[line] is .None { first[line] = .Some(i) }
+        if t.kind is .Text {
+            let l = line + 1
+            while l < count && starts[l] < t.e {
+                inside[l] = .Some(i)
+                l += 1
+            }
+        }
+    }
+    let arrows: Vec<Option<u64>> = Vec.filled(all.len(), .None)
+    let next: Option<u64> = .None
+    let j = all.len()
+    while j > 0 {
+        j -= 1
+        if all[j].word is .FatArrow { next = .Some(j) }
+        arrows[j] = next
+    }
+    Sheet { all, starts, first, inside, arrows }
+}
+
+priv fn Sheet.on_line(sheet: Sheet, i: u64, line: u64) -> bool {
+    i < sheet.all.len() && sheet.all[i].s >= sheet.starts[line] && sheet.all[i].s < sheet.starts[line + 1]
+}
+
+/// The `=>` that follows token `i` on its line: the brace opens `{ x => ...`.
+priv fn Sheet.arrow_after(sheet: Sheet, i: u64, line: u64) -> Option<u64> {
+    if i + 1 < sheet.all.len() && sheet.arrows[i + 1] is .Some(at) && sheet.on_line(at, line) { .Some(at) } else { .None }
+}
+
+/// Whether nothing but a comment follows token `i` on its line.
+priv fn Sheet.is_last(sheet: Sheet, i: u64, line: u64) -> bool { !sheet.on_line(i + 1, line) || sheet.all[i + 1].kind is .Comment }
+
+/// Whether token `i` starts a value such as `.Open`, and not a method call.
+priv fn Sheet.is_variant(sheet: Sheet, i: u64, text: str) -> bool {
+    word_at(sheet.all, i) is .Dot && i + 1 < sheet.all.len() && starts_upper(text[sheet.all[i + 1].s..sheet.all[i + 1].e])
+}
+
+/// Whether a line that starts with `t` carries on the expression that ended with `prev`.
+priv fn joins(prev: Token, t: Token) -> bool {
+    if t.word is .Dot | .Question | .Comma | .CloseParen | .CloseBracket | .CloseBrace { return true }
+    if is_compare(t.word) || t.word is .Default | .Plus | .Star | .Slash | .Else | .Is | .Catch { return true }
+    prev.kind is .Mark && (is_compare(prev.word) || takes_right(prev.word))
+}
+
+priv fn is_compare(w: Word) -> bool { w is .Equal | .NotEqual | .Less | .Greater | .LessEqual | .GreaterEqual | .And | .Or }
+
+/// Whether an expression cannot end with this.
+priv fn takes_right(w: Word) -> bool {
+    match w {
+        .Plus | .Minus | .Star | .Slash | .Percent | .Amp | .Bar | .Caret | .Assign | .PlusAssign | .MinusAssign |
+            .StarAssign | .SlashAssign | .PercentAssign | .AmpAssign | .BarAssign | .CaretAssign | .ShiftLeftAssign |
+            .Default | .Dot | .Arrow => true
+        _ => false
+    }
+}
+
+/// Whether a line that starts with this belongs to the statement before it, whatever that ended with.
+priv fn is_clause(w: Word) -> bool {
+    match w {
+        .Needs | .Fails | .Requires | .Ensures | .Where | .Else | .Catch | .From | .Bar | .Amp | .Caret | .Percent | .Arrow => true
+        _ => false
+    }
+}
+
+priv fn is_remark(t: Token) -> bool { t.kind is .Comment | .Doc }
+
+priv fn closes_with(open: Word, close: Word) -> bool {
+    match open {
+        .OpenParen => close is .CloseParen
+        .OpenBracket => close is .CloseBracket
+        .OpenBrace => close is .CloseBrace
+        _ => false
+    }
+}
+
+/// How many bytes the space character that starts at `i` takes, or 0 when none does.
+priv fn space_at(b: [u8], i: u64) -> u64 {
+    let c = b[i]
+    if c == ' ' || (c >= '\t' && c <= '\r') { return 1 }
+    if c == 0xC2 { return if i + 1 < b.len() && b[i + 1] == 0xA0 { 2 } else { 0 } }
+    if i + 2 >= b.len() { return 0 }
+    let rest = b[i + 1].to_u64() * 256 + b[i + 2].to_u64()
+    let is_space = match c {
+        0xE1 => rest == 0x9A80
+        0xE2 => (rest >= 0x8080 && rest <= 0x808A) || rest == 0x80A8 || rest == 0x80A9 || rest == 0x80AF || rest == 0x819F
+        0xE3 => rest == 0x8080
+        0xEF => rest == 0xBBBF
+        _ => false
+    }
+    if is_space { 3 } else { 0 }
+}
+
+/// Where the space at the start of a line ends.
+priv fn space_after(line: str) -> u64 {
+    let b: [u8] = line
+    let i: u64 = 0
+    while i < b.len() && space_at(b, i) > 0 { i += space_at(b, i) }
+    i
+}
+
+/// Where the spaces and tabs at the start of a line end.
+priv fn blanks_at(line: str) -> u64 {
+    let b: [u8] = line
+    let i: u64 = 0
+    while i < b.len() && (b[i] == ' ' || b[i] == '\t') { i += 1 }
+    i
+}
+
+/// A line without the space at its end.
+priv fn without_tail(line: str) -> view str {
+    let b: [u8] = line
+    let e = b.len()
+    while e > 0 {
+        let width: u64 = if space_at(b, e - 1) == 1 { 1 } else if e >= 2 && space_at(b, e - 2) == 2 { 2 } else if e >= 3 && space_at(b, e - 3) == 3 { 3 } else { 0 }
+        if width == 0 { break }
+        e -= width
+    }
+    line[..e]
+}
+
+/// How wide the space at the start of a line is.
+priv fn indent_width(text: str, s: u64, e: u64, tab: u64) -> u64 {
+    let n: u64 = 0
+    for i in s..e {
+        match text.byte(i) {
+            '\t' => n += tab - n % tab
+            ' ' => n += 1
+            _ => return n
+        }
+    }
+    n
+}
+
+/// The indentation of line `l` when it moves with another one.
+priv fn along(old: [u64], next: [u64], l: u64, line: u64) -> u64 { std.num.max(old[l] + next[line], old[line]) - old[line] }
+
+/// How wide each line's indentation should be. Nothing when brackets do not balance.
+priv fn indents(text: str, sheet: Sheet, tab: u64) -> Option<Vec<u64>> {
+    let count = sheet.first.len()
+    let old = [indent_width(text, sheet.starts[l], sheet.starts[l + 1] - 1, tab) for l in 0..count]
+    let next = old.clone()
+    let stack: Vec<Bracket> = []
+    let i: u64 = 0
+    let prev: Option<u64> = .None
+    let statement: u64 = 0
+    for l in 0..count {
+        let carried = false
+        let closer = false
+        if sheet.first[l] is .Some(at) {
+            let t = sheet.all[at]
+            closer = t.word.closes()
+            if sheet.inside[l] is .Some(_) {
+                // What starts inside a string's last line is not at the start of the line.
+            } else if closer {
+                // Closers line up with the line that opened the last bracket they close.
+                let n = stack.len()
+                let j = i
+                while sheet.on_line(j, l) && sheet.all[j].word.closes() {
+                    if n == 0 { return .None }
+                    n -= 1
+                    j += 1
+                }
+                let open = stack[n]
+                next[l] = if open.hangs { along(old, next, l, open.line) } else { next[open.line] }
+                statement = open.statement
+            } else {
+                let comment = is_remark(t)
+                let c = at
+                while c < sheet.all.len() && is_remark(sheet.all[c]) { c += 1 }
+                let top = stack.get_cloned(if stack.is_empty() { 0 } else { stack.len() - 1 })
+                let carries = false
+                if prev is .Some(p) && c < sheet.all.len() && !(top is .Some(b) && (b.at == p || b.arrow == .Some(p))) {
+                    let before = sheet.all[p]
+                    let code = sheet.all[c]
+                    let on = joins(before, code) || is_clause(code.word) || before.word is .FatArrow | .Assign
+                    carries = on && !sheet.is_variant(c, text) && !(comment && code.word.closes())
+                    carried = carries && !(t.word is .Dot) && !(before.word is .Assign | .FatArrow)
+                }
+                if carries {
+                    next[l] = along(old, next, l, statement)
+                } else {
+                    next[l] = match top {
+                        .None => 0
+                        .Some(b) => if b.hangs { along(old, next, l, b.line) } else { next[b.line] + tab }
+                    }
+                    statement = l
+                }
+            }
+        }
+        let deep: u64 = if closer { 0 } else { stack.len() }
+        let nested = false
+        while sheet.on_line(i, l) {
+            let x = sheet.all[i]
+            if !is_remark(x) {
+                if x.word is .Match | .If | .Try { nested = true }
+                if x.word.opens() {
+                    let brace = x.word is .OpenBrace
+                    let arrow: Option<u64> = if brace { sheet.arrow_after(i, l) } else { .None }
+                    // A body opened after a wrapped header belongs to the header's first line.
+                    let wrapped = !nested && (stack.len() < deep || (brace && carried && arrow is .None))
+                    let ends = sheet.is_last(i, l) || (arrow is .Some(a) && sheet.is_last(a, l))
+                    stack.push(Bracket { word: x.word, at: i, arrow: if ends { arrow } else { .None }, line: if wrapped { statement } else { l }, statement, hangs: !ends })
+                } else if x.word.closes() {
+                    let .Some(open) = (try stack.pop()).ok() else { return .None }
+                    if !closes_with(open.word, x.word) { return .None }
+                    statement = open.statement
+                }
+                prev = .Some(i)
+            }
+            i += 1
+        }
+    }
+    if stack.is_empty() { .Some(next) } else { .None }
+}
+
+/// The formatted text, or nothing when brackets do not balance. A level of indentation is `tab` wide. With `tabs` each
+/// full one is written as a tab; what is aligned with something keeps its last spaces.
+pub fn format(text: str, tab: u64, tabs: bool) -> Option<str> {
+    let sheet = read_sheet(text)
+    let next = indents(text, sheet, tab)?
+    let out = std.bytes.Bytes.with_capacity(text.len() + text.len() / 8)
+    let blank: u64 = 0
+    for l in 0..next.len() {
+        let end = sheet.starts[l + 1] - 1
+        let line: view str = text[sheet.starts[l]..end]
+        if sheet.inside[l] is .Some(string) {
+            // Of the last line of a string, only what follows its end may lose trailing space.
+            out.push_str(if sheet.all[string].e >= end { line } else { without_tail(line) })
+            out.push_byte('\n')
+            blank = 0
+            continue
+        }
+        let goes_on = l + 1 < next.len() && sheet.inside[l + 1] is .Some(_)
+        let body: view str = if goes_on { line[blanks_at(line)..] } else { without_tail(line[space_after(line)..]) }
+        if body.is_empty() {
+            if blank < 2 && out.len() > 0 { out.push_byte('\n') }
+            blank += 1
+            continue
+        }
+        blank = 0
+        if tabs {
+            for _ in 0..next[l] / tab { out.push_byte('\t') }
+            for _ in 0..next[l] % tab { out.push_byte(' ') }
+        } else {
+            for _ in 0..next[l] { out.push_byte(' ') }
+        }
+        out.push_str(body)
+        out.push_byte('\n')
+    }
+    let made: [u8] = out
+    let n = made.len()
+    while n > 0 && made[n - 1] == '\n' && (n == 1 || made[n - 2] == '\n') { n -= 1 }
+    let result: str = out.to_str_range(0, n) ?? ""
+    if same_tokens(text, sheet.all, result, lex(result).tokens) { .Some(result) } else { .None }
+}
+
+/// Formatting must never change a token.
+priv fn same_tokens(a: str, xs: [Token], b: str, ys: [Token]) -> bool {
+    if xs.len() != ys.len() { return false }
+    for i in 0..xs.len() {
+        let (x, y) = (xs[i], ys[i])
+        let left: view str = a[x.s..x.e]
+        let right: view str = b[y.s..y.e]
+        if x.kind != y.kind || !(if is_remark(x) { without_tail(left) == without_tail(right) } else { left == right }) { return false }
+    }
+    true
+}

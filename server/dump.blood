@@ -77,6 +77,18 @@ priv fn show_decls(mut out: std.bytes.Bytes, parsed: server.Parsed) {
     }
 }
 
+/// The formatted text, and the edits that make it.
+priv fn show_format(mut out: std.bytes.Bytes, text: str, tab: u64, tabs: bool) {
+    if server.format(text, tab, tabs) is .Some(next) {
+        out.push_str("${std.json.encode(next)}\n")
+        let edits = server.line_edits(text, next)
+        for edit in edits { out.push_str("${edit.s} ${edit.e} ${std.json.encode(edit.text)}\n") }
+        if server.apply_edits(text, edits) != next { out.push_str("the edits make something else\n") }
+    } else {
+        out.push_str("none\n")
+    }
+}
+
 priv fn sorted(move list: Vec<str>) -> Vec<str> {
     list.sort()
     list
@@ -184,6 +196,10 @@ pub fn main() fails { std.sys.IoError } {
                         at += 97
                     }
                     out.push_str("${std.json.encode(server.indent_unit(text))}\n")
+                }
+                "format" => {
+                    show_format(mut out, text, 4, false)
+                    show_format(mut out, text, 3, true)
                 }
                 "parse" => out.push_str("${server.parse(text).decls.len()}\n")
                 _ => {}

@@ -255,8 +255,12 @@
           "value": "namespace"
         },
         {
-          "type": "SYMBOL",
-          "name": "_bare_path"
+          "type": "FIELD",
+          "name": "name",
+          "content": {
+            "type": "SYMBOL",
+            "name": "namespace_path"
+          }
         },
         {
           "type": "CHOICE",
@@ -271,6 +275,10 @@
           ]
         }
       ]
+    },
+    "namespace_path": {
+      "type": "SYMBOL",
+      "name": "_bare_path"
     },
     "fn_item": {
       "type": "SEQ",

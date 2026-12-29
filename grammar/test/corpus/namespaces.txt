@@ -1,0 +1,32 @@
+================================================================================
+A namespace's name is one node
+================================================================================
+
+namespace shop
+
+fn main() {}
+
+namespace shop.r#type.tools;
+
+const LIMIT: u64 = 1
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (namespace_item
+    name: (namespace_path
+      (identifier)))
+  (fn_item
+    name: (identifier)
+    parameters: (parameters)
+    body: (block))
+  (namespace_item
+    name: (namespace_path
+      (identifier)
+      (raw_identifier)
+      (identifier)))
+  (const_item
+    name: (identifier)
+    type: (scalar_type)
+    value: (primary
+      (number))))

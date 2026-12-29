@@ -9678,6 +9678,22 @@
   {
     "type": "namespace_item",
     "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "namespace_path",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "namespace_path",
+    "named": true,
     "fields": {},
     "children": {
       "multiple": true,

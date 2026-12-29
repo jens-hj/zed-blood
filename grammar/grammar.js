@@ -180,7 +180,10 @@ module.exports = grammar({
 
     _type_ann: $ => seq(':', field('type', $._type)),
 
-    namespace_item: $ => seq('namespace', $._bare_path, optional(';')),
+    namespace_item: $ => seq('namespace', field('name', $.namespace_path), optional(';')),
+
+    // One node for the whole name: Zed keeps one node per capture when it fills in a task.
+    namespace_path: $ => $._bare_path,
 
     fn_item: $ => seq(
       optional($._item_head),

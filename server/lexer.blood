@@ -309,7 +309,7 @@ pub fn skip(tokens: [Token], from: u64, end: u64) -> u64 {
 pub fn step(tokens: [Token], i: u64, end: u64) -> u64 { if word_at(tokens, i).opens() { skip(tokens, i, end) } else { i + 1 } }
 
 /// The deepest type to look for the end of.
-const MAX_ANGLES: u64 = 100
+const MAX_ANGLES: u64 = 1000
 
 /// Index just past the `>` matching the `<` at `i`, or nothing when this is a comparison. `bounds` admits `T: Trait`.
 pub fn skip_angles(tokens: [Token], from: u64, end: u64, bounds: bool) -> Option<u64> {

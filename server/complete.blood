@@ -153,8 +153,11 @@ priv fn Code.is_outside(c: Code, at: u64, cx: Context) -> bool {
 }
 
 /// Whether a type is to be written at token `i`.
-priv fn Code.wants_type(c: Code, i: u64, cx: Context) -> bool {
-    if i == 0 { return false }
+priv fn Code.wants_type(c: Code, i: u64, cx: Context) -> bool { c.wants_type_in(i, cx, 0) }
+
+/// The same behind `depth` brackets.
+priv fn Code.wants_type_in(c: Code, i: u64, cx: Context, depth: u64) -> bool {
+    if i == 0 || depth > MAX_NESTED { return false }
     let body: Option<Span> = if cx.decl is .Some(id) { c.ws.decl(id).body } else { .None }
     match c.word(i - 1) {
         .Arrow => return true
@@ -166,24 +169,24 @@ priv fn Code.wants_type(c: Code, i: u64, cx: Context) -> bool {
             let .Some(b) = enclosing(c.ts, i) else { return true }
             return !(body is .Some(own) && b >= own.s)
         }
-        .OpenBracket => return i > 1 && c.wants_type(i - 1, cx)
+        .OpenBracket => return i > 1 && c.wants_type_in(i - 1, cx, depth + 1)
         _ => {}
     }
     if c.word(i - 1) is .OpenParen | .Comma && enclosing(c.ts, i) is .Some(b) {
-        if c.word(b) is .OpenParen && c.is_mark(b) && c.wants_type(b, cx) { return true }
+        if c.word(b) is .OpenParen && c.is_mark(b) && c.wants_type_in(b, cx, depth + 1) { return true }
     }
     if !(c.word(i - 1) is .Less | .Comma) { return false }
-    let depth: u64 = 0
+    let angles: u64 = 0
     let j = i
     while j > 0 && i - j < 59 {
         j -= 1
         match c.ts[j].word {
-            .Greater => depth += 1
+            .Greater => angles += 1
             .Less => {
-                if depth == 0 { return j > 0 && c.is_name(j - 1) && c.ts[j - 1].e == c.ts[j].s }
-                depth -= 1
+                if angles == 0 { return j > 0 && c.is_name(j - 1) && c.ts[j - 1].e == c.ts[j].s }
+                angles -= 1
             }
-            .OpenParen => if depth == 0 { return false }
+            .OpenParen => if angles == 0 { return false }
             .Comma | .Dot | .Bar | .Colon | .Plus | .Question | .Arrow | .CloseParen | .OpenBracket | .CloseBracket => {}
             _ => if c.ts[j].kind is .Mark { return false }
         }

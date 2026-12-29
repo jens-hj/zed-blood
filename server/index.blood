@@ -592,7 +592,10 @@ priv fn Methods.wants(out: Methods, d: Decl) -> bool {
 }
 
 priv fn add_method(ws: Workspace, mut out: Methods, id: DeclId) {
-    if !out.name.is_empty() || out.seen.insert(ws.decl(id).short.clone()) { out.found.push(id) }
+    if out.name.is_empty() && !out.seen.insert(ws.decl(id).short.clone()) { return }
+    // The source of the library goes before its signatures, whichever came first.
+    let best = ws.named(ws.decl(id).full) ?? id
+    out.found.push(if ws.decl(best).kind is .Fn { best } else { id })
 }
 
 /// The functions of `owner` that can be called on a value: `Status.parse(text: str)` belongs to the type but cannot.

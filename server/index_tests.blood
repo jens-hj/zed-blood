@@ -1,0 +1,145 @@
+/// Full names, and what the index knows after a change.
+namespace server.project_tests
+
+/// The full names of everything in a text.
+fn full_names(text: str) -> Vec<str> { [d.full.clone() for d in only(text).ws.files[0].own()] }
+
+test "a declaration has the full name the compiler gives it" {
+    assert full_names("namespace shop\nstruct Line {}\nfn Line.total() {}\nfn go() {}") == ["shop.Line", "shop.Line.total", "shop.go"]
+    assert full_names("namespace std\nfn std.text.trim() {}\nstruct std.sync.Mutex {}\nfn std.sync.Mutex.lock() {}") == ["std.text.trim", "std.sync.Mutex", "std.sync.Mutex.lock"]
+    // A type of the namespace, also when it comes later.
+    assert full_names("namespace shop\nfn thing.get() {}\nstruct thing {}") == ["shop.thing.get", "shop.thing"]
+    assert full_names("namespace shop\nfn other.get() {}") == ["other.get"]
+    assert full_names("namespace std\nservice std.r#test.Asserts { fn check(ok: bool); }") == ["std.test.Asserts.check", "std.test.Asserts"]
+    assert full_names("namespace app.r#test\nfn r#match() {}") == ["app.test.match"]
+}
+
+test "a full name is found from everywhere" {
+    let p = project([("text.blood", "namespace std\npub fn std.text.shout(s: str) -> str { s }\n"), ("app.blood", "namespace app\nfn f() { std.te‸xt.shout(\"a\") }\n")])
+    assert p.full("std.text.shout", "app") == "std.text.shout"
+    assert p.ws.is_namespace("std.text") && !p.ws.is_namespace("std.std")
+    assert [p.name(d.file) for d in server.definition(p.ws, p.file, p.at)] == ["text.blood"]
+}
+
+test "a name means something of its own namespace, a full path or the prelude" {
+    let files = tree()
+    files.push(("b.blood", "namespace p.b\npub fn mine() -> u8 { 1 }\n"))
+    let p = project(files)
+    for (name, want) in [("mine", "p.b.mine"), ("kid.low", "p.b.kid.low"), ("p.who", "p.who"), ("Vec", "std.Vec"), ("who", ""), ("Par", ""), ("sib.who", ""), ("b.mine", ""), ("p.b.who", "")] {
+        assert p.full(name, "p.b") == want
+    }
+    assert p.ws.namespaces_of("sib", "p.b").is_empty()
+    assert p.ws.namespaces_of("kid", "p.b") == ["p.b.kid"]
+}
+
+test "a library signature may name what its parents hold" {
+    let p = only("namespace app\n")
+    let .Some(push) = p.ws.named("std.Vec.push") else { fail std.NotFound {} }
+    let site = p.ws.site_of(push)
+    let found = [p.ws.decl(id).full.clone() for name in ["Option", "sys.Stdio"] if p.ws.resolve_from(name, site) is .Some(id)]
+    assert found == ["std.Option", "std.sys.Stdio"]
+}
+
+test "what a derive writes belongs to its struct, whatever the name" {
+    assert only("namespace app\n@derive(sql.Table)\nstruct order { id: i64 }\n").full("order.find", "app") == "app.order.find"
+}
+
+test "the functions of a layer that takes parameters and needs services" {
+    for (head, services) in [("layer L: S", "S"), ("layer L: S needs { F } fails { E }", "S"), ("pub layer S.L(m: T, n: u64): S, b.R needs { F, G }", "S b.R")] {
+        let decls = server.parse("namespace a\n$head {\n    fn go() {}\n}\nfn after() {}\n").decls
+        assert [d.short.clone() for d in decls] == ["go", "L", "after"]
+        assert std.text.join(decls[1].serves, " ") == services && decls[0].parent == .Some(1)
+    }
+}
+
+// What stays right while files change
+
+const THING: str = "namespace shop\n\npub struct thing { n: u64 }\npub trait Area { fn area(x: Self) -> u64; }\nimpl Area for Line { fn area(l: Line) -> u64 { l.qty } }\n"
+const MORE: str = "namespace shop\n\npub fn thing.get(t: thing) -> u64 { t.n }\npub service thing.Store { fn put(n: u64) fails { TooMany }; }\npub fn std.text.shout(s: str) -> str { s }\npub struct Line {}\n"
+const PAGE: str = "namespace shop.ui.page\n\n@derive(sql.Table)\npub struct row { id: i64 }\npub enum Kind { Leaf, Node }\npub fn place_of(ws, l: shop.Line) fails { shop.TooMany, Lost } {}\npub struct Lost {}\n"
+const OWN_STD: str = "namespace std\n\npub enum Option<T> { None, Some { value: T } }\npub fn std.Vec.push<T>(mut v: std.Vec<T>, move x: T) {}\nnamespace r#test\nfn r#match() {}\n"
+
+fn changing() -> Vec<(str, str)> { [("shop.blood", SHOP), ("thing.blood", THING), ("more.blood", MORE), ("ui/page.blood", PAGE), ("std.blood", OWN_STD)] }
+
+fn place_of(ws: server.Workspace, id: server.DeclId) -> str { "${ws.decl(id).full} ${ws.files[id.file].path}:${ws.decl(id).span.s}" }
+
+/// Everything the lookups say, in an order of its own. Files go by their path, for their places differ.
+fn contents(ws: server.Workspace) -> Vec<str> {
+    let out: Vec<str> = []
+    let types: Vec<str> = []
+    ws.for_each_name { name, id =>
+        // Which of two with the same name counts is nobody's business.
+        out.push("name $name")
+        if ws.decl(id).kind.is_type() { types.push("$name") }
+        let kids = [k.clone() for k in ws.below(name)]
+        kids.sort()
+        out.push("below $name ${std.text.join(kids, " ")}")
+    }
+    ws.for_each_short { short, ids =>
+        let all = [place_of(ws, id) for id in ids]
+        all.sort()
+        out.push("short $short ${std.text.join(all, " ")}")
+    }
+    for t in types {
+        let methods = [place_of(ws, m) for m in ws.methods(server.Type.named(t), server.Site { scope: "" })]
+        methods.sort()
+        out.push("methods $t ${std.text.join(methods, " ")}")
+    }
+    for id in ws.known_enums() { out.push("enum ${place_of(ws, id)}") }
+    for id in ws.known_failures() { out.push("failure ${place_of(ws, id)}") }
+    out.sort()
+    out
+}
+
+test "an index kept up to date is the one a fresh start would build" {
+    let dice = Dice { state: 7 }
+    let now = changing()
+    let p = project(now)
+    for _ in 0..150 {
+        let i = dice.below(5)
+        let (path, whole) = changing()[i]
+        let next: str = match dice.below(6) {
+            0 => whole[..dice.below(whole.len())].clone()
+            1 => whole.replace("namespace shop", "namespace zz.y${dice.below(3)}")
+            2 => whole[dice.below(whole.len())..].clone()
+            3 => whole.replace("\npub ", "\npub struct extra${dice.below(2)} {}\npub fn thing.more${dice.below(3)}() {}\npub ")
+            4 => ""
+            _ => whole.clone()
+        }
+        now[i] = (path.clone(), next.clone())
+        // A file without text is one that is gone.
+        if next.is_empty() { p.ws.remove("/p/$path") } else { p.ws.set("/p/$path", next, true, .None) }
+        p.look()
+        assert contents(p.ws) == contents(project([(f.0.clone(), f.1.clone()) for f in now if !f.1.is_empty()]).ws)
+    }
+}
+
+test "a dotted name follows the type it belongs to, wherever that stands" {
+    let p = project([("a.blood", "namespace shop\nfn thing.get() {}\n"), ("b.blood", "namespace shop\n")])
+    assert p.ws.files[0].own()[0].full == "thing.get"
+    p.edit("b.blood", "namespace shop\nstruct thing {}\n")
+    assert p.ws.files[0].own()[0].full == "shop.thing.get"
+    assert p.full("thing.get", "shop") == "shop.thing.get" && !p.ws.is_namespace("thing")
+    p.edit("b.blood", "namespace shop\nstruct Thing {}\n")
+    assert p.ws.files[0].own()[0].full == "thing.get"
+}
+
+test "a type that comes later is known to the impls that name it" {
+    let p = project([("a.blood", "namespace shop\ntrait Area { fn area(x: Self) -> u64; }\nimpl Area for Sq { fn area(x: Sq) -> u64 { 1 } }\n"), ("b.blood", "namespace shop\n")])
+    let square = server.Type.named("shop.Sq")
+    assert p.ws.methods(square, server.Site { scope: "" }).is_empty()
+    p.edit("b.blood", "namespace shop\nstruct Sq {}\n")
+    assert [p.ws.decl(m).short.clone() for m in p.ws.methods(square, server.Site { scope: "" })] == ["area"]
+}
+
+test "a look at other texts leaves no trace" {
+    let p = project(changing())
+    let before = contents(p.ws)
+    let other = server.read_source("/p/shop.blood", "namespace other\n", true, .None)
+    p.ws.exchange(0, mut other)
+    p.ws.settle()
+    assert p.ws.named("shop.load") is .None
+    p.ws.exchange(0, mut other)
+    p.ws.settle()
+    assert contents(p.ws) == before
+}

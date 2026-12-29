@@ -1,0 +1,131 @@
+/// Nothing that is typed, and nothing on disk, may end the server.
+namespace server.project_tests
+
+/// Numbers that look random and are the same each time.
+@derive(Copy)
+struct Dice { state: u64 }
+
+fn Dice.below(mut d: Dice, n: u64) -> u64 {
+    d.state = d.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    if n == 0 { 0 } else { (d.state >> 33) % n }
+}
+
+const PROBLEMS: [(str, str); 14] = [
+    ("unhandled_failure", "`a.b` raises `a.C`, which is not handled here"), ("unhandled_failure", "`a.C` is not handled"), ("service_wiring", "needs `std.sys.Stdio`, which"),
+    ("missing_struct_field", "missing struct field: sku"), ("non_exhaustive_match", "no arm matches `Open`, `None`; add an arm"), ("unbound_name", "NAME is not bound; did you mean std.text.len?"),
+    ("unknown_field", "no `NAME` field, did you mean `x`"), ("dot_call", "no method `.NAME` on"), ("convention_mismatch", "write `mut` at the call"), ("old_syntax", "`let mut` was removed"),
+    ("syntax_error", "no `as` cast operator; use `.to_u64()`"), ("syntax_error", "a path uses dots"), ("type_mismatch", "convert it with `.to_u64()`"), ("cannot_mutate_immutable_borrow", "x"),
+]
+
+/// Asks everything there is to ask about a place. Gives how much came of it.
+fn Project.everything(mut p: Project, at: u64) -> u64 {
+    let ws = p.ws
+    let n: u64 = 0
+    let text = p.text().clone()
+    n += server.complete(ws, p.file, at, true).items.len()
+    if server.signature_help(ws, p.file, at) is .Some(_) { n += 1 }
+    if server.hover(ws, p.file, at) is .Some(_) { n += 1 }
+    n += server.definition(ws, p.file, at).len() + server.type_definition(ws, p.file, at).len() + server.implementations(ws, p.file, at).len()
+    n += server.highlights(ws, p.file, at).len() + server.document_symbols(ws, p.file).len() + server.folds(ws, p.file).len()
+    n += server.inlay_hints(ws, p.file, 0, text.len(), server.HintKinds { types: true, arguments: true }).len()
+    if server.Search.at(ws, p.file, at) is .Some(found) {
+        let search = found
+        while search.step(ws) {}
+        n += search.places(ws, true).len()
+        if server.call_at(ws, p.file, at) is .Some(id) { n += server.incoming_calls(ws, id, search).len() + server.outgoing_calls(ws, id).len() }
+    }
+    let e = std.num.min(at + 9, text.len())
+    while !text.is_char_boundary(e) { e += 1 }
+    n += server.code_actions(ws, p.file, at, e, [server.Problem { code: c.0.clone(), message: c.1.replace("NAME", text[at..e]), s: at, e, fixable: true } for c in PROBLEMS]).len()
+    if server.format(text, 4, false) is .Some(_) { n += 1 }
+    n
+}
+
+test "code that ends too soon" {
+    for end in ["go(", "go(-", "go(1", "go(-1", "go(1, -2", "go(1, true", "go(n: ", "go([.A, ", "let .A = ", "let .", "for x in", "match go(1) { .", "\"$", "\"$${", "x is"] {
+        let p = only("namespace a\nenum E { A, B }\nfn go(num: u64, neg: i64) {}\nfn f() {\n    $end‸")
+        let _ = p.everything(p.at)
+    }
+    for code in ["fn s() -> |", "type F = |", "const X: |", "impl T for |", "|x: u64", "fn f() fails |", "fn f() needs |", "", "\"", "/", "namespace"] {
+        let p = only("namespace a\n‸\n$code")
+        let _ = p.everything(p.text().len())
+        assert has(p, ["struct"])
+    }
+}
+
+const BUSY: str = r#"
+trait Area { fn area(x: Self) -> u64; }
+impl Area for Line { fn area(x: Line) -> u64 { x.qty } }
+layer Quiet: std.sys.Stdio { fn write_out(s: str) {} }
+@timeout(ms: 1000)
+fn wrap<T: std.Clone>(f: |T, u64| -> T, g: (u64, str) -> [u64] fails { TooMany }) -> Option<Vec<T>> needs { std.sys.Stdio } fails { TooMany } {
+    let v = [1u64, 2].map { x => x + 1 }
+    for (i, l) in v { let s = "é ${l.sku} ${ [1].len() } $i" }
+    let r = try load(1)? catch { TooMany { qty } => Line { sku: "b", qty } }
+    match r.status { .Paid(at) | .Refunded { at, reason } if at > 1 => at, _ => 0 }
+    if r is .Some(x) && x > 0 { return .None } else { loop (n: u64 = 0) { break } }
+    let c = |a: u64, b| a << b
+    text.starts_with(b"x") ?? n + m as u64
+}
+test "adds" provide { Quiet } { assert load(1)?.qty == 1 }
+"#
+
+const SCRAPS: [str; 20] = ["{", "}", "(", ")", "[", "]", "<", ">", "\"", "$", "'", "=>", "::", ".", "é", "r#", " match ", " if ", "\n", "|"]
+
+test "code that was cut, doubled, left out or littered at random" {
+    let source = "$SHOP$BUSY"
+    let p = only(source)
+    let ts = p.ws.files[p.file].content.code.clone()
+    let dice = Dice { state: 7 }
+    let answers: u64 = 0
+    for _ in 0..400 {
+        let t = ts[dice.below(ts.len())]
+        let (text, at) = match dice.below(4) {
+            0 => (source[..t.e].clone(), t.e)
+            1 => ("${source[..t.s]}${source[t.e..]}", t.s)
+            2 => ("${source[..t.e]}${source[t.s..]}", t.e)
+            _ => ("${source[..t.s]}${SCRAPS[dice.below(20)]}${source[t.s..]}", t.s)
+        }
+        p.edit("main.blood", text)
+        answers += p.everything(at)
+    }
+    assert answers > 10_000
+}
+
+/// `open` many times, something, and `close` as often.
+fn nested(open: str, close: str) -> str { "${open.repeat(20_000)}x${close.repeat(20_000)}" }
+
+test "time grows with the text, not with its nesting" {
+    provide { std.sys.Host } {
+        for source in [
+            nested("\"$${", ""), nested("[", "]"), nested("(", ")"), nested("(", ""), "fn f() { ${nested("{ ", " }")} }", "fn f(a: ${nested("Vec<", ">")}) {}", "fn f(a: ${nested("Vec<", "")}",
+            "type F = ${nested("u64 -> ", "")}", "const A: ${nested("[", "]")} = 1", "type F = ${nested("| ", "")}", nested("trait T { ", "}"), nested("impl A for B { ", "}"), nested("fn f(a: ", ""),
+            nested("fn f() fails { ", ""), "fn f${nested("<T: ", ">")}() {}", nested("enum E { A(", ")}"), nested("\"", ""), nested("@a(", ""),
+        ] {
+            // The best of three: other work on the computer is not ours.
+            let best: u64 = 1_000_000
+            for _ in 0..3 {
+                let began = std.sys.Clock.now()
+                let _ = server.parse(source.clone())
+                best = std.num.min(best, (std.sys.Clock.now() - began) / 1000)
+            }
+            assert best < 100_000
+        }
+    }
+}
+
+test "questions about code nested past all reason" {
+    for source in [nested("[", "]"), nested("(", ")"), nested("{ ", "}"), nested("Vec<", ">"), nested("if x { ", "}"), nested("{ x => ", "}"), nested("\"$${", "}\""), nested("P { a: ", "}"), "x${".a()".repeat(20_000)}"] {
+        for place in ["fn f(x: u64) {\n    let y = CODE\n    y\n}\n", "fn f(x: CODE) {}\nstruct Q { a: CODE }\n"] {
+            let p = only("namespace a\nstruct P { a: u64 }\n${place.replace("CODE", source)}")
+            let text = p.text().clone()
+            for at in [40u64, text.len() / 3, text.len() / 2] {
+                let _ = server.complete(p.ws, p.file, at, true)
+                let _ = server.hover(p.ws, p.file, at)
+                let _ = server.signature_help(p.ws, p.file, at)
+                let _ = server.code_actions(p.ws, p.file, at, at, [])
+            }
+            let _ = server.inlay_hints(p.ws, p.file, 0, 2000, server.HintKinds { types: true, arguments: true })
+        }
+    }
+}

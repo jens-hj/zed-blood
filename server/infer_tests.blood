@@ -1,0 +1,124 @@
+/// Tokens, types and what is in scope.
+namespace server.project_tests
+
+/// The type of `x` in a function with this body.
+fn type_of(body: str) -> str {
+    let p = only("$SHOP\nfn probe<T>(v: Vec<Line>) {\n$body\n    let done = 1u64\n}\n")
+    let .Some(c) = p.ws.open_code(p.file) else { return "no code" }
+    let .Some(probe) = p.ws.named("shop.probe") else { return "no function" }
+    for l in c.binders(probe) { if l.name == "x" { return server.type_text(l.ty) } }
+    "no x"
+}
+
+test "the type of a local" {
+    for (body, want) in [
+        ("let x = 3u64", "u64"),
+        ("let x = \"a\"", "str"),
+        ("let x = \"a\".trim()", "str"),
+        ("let x = v.len() == 0", "bool"),
+        ("let x = v.get_view(0)", "Option<view Line>"),
+        ("let x = v[0].total(3)", "u64"),
+        ("let x = v[0]", "Line"),
+        ("let x = Line { sku: \"a\" }", "Line"),
+        ("let x = Status.Paid(3)", "Status"),
+        ("let x = load(1)?", "shop.Line"),
+        ("let x = try load(1)", "Result<shop.Line, shop.TooMany>"),
+        ("let x = v.map { l => l.qty }", "Vec<u64>"),
+        ("let x = if true { 1u8 } else { 2 }", "u8"),
+        ("let x = [1u64, 2]", "Vec<u64>"),
+        ("let x = (1u64, \"a\")", "(u64, str)"),
+        ("for x in v { let y = x }", "Line"),
+        ("for x in v", "Line"),
+        ("if v.get_view(0) is .Some(x) { let y = x }", "view Line"),
+        ("let x = match Status.Open { .Paid(at) => at, _ => 0 }", "u64"),
+        // Rather nothing than a guess.
+        ("let x = nothing(1)", "_"),
+    ] { assert (body.clone(), type_of(body)) == (body.clone(), want.clone()) }
+}
+
+test "a question mark handles a failure and leaves the Option alone" {
+    let p = only("namespace a\nstruct E { n: u64 }\nfn find() -> Option<u64> fails { E } { .None }\nfn f() -> Option<u64> fails { E } {\n    let x = find()?\n    let y = x ?? 1\n    x\n}\n")
+    let .Some(c) = p.ws.open_code(p.file) else { fail std.NotFound {} }
+    let .Some(f) = p.ws.named("a.f") else { fail std.NotFound {} }
+    assert [server.type_text(l.ty) for l in c.binders(f)] == ["Option<u64>", "u64"]
+}
+
+const BRANCHES: str = r#"
+fn all(v: Vec<Line>, o: Option<u64>, mut n: u64) -> u64 {
+    let a = v.map { l, i => let q = l.qty; q + i }.len()
+    let a = { let a = a + n; a }
+    let (x, y) = (a, "$a and ${v.map { l => l.sku }.len()}")
+    let .Some(z) = o else { return x }
+    if o is .Some(w) && w > z { let n = w; n } else if v.get_view(0) is .Some(l) { l.qty } else { let n = "no"; 0 }
+    for i, l in v { let t = l.total(i); n += t }
+    while n > 3 { let k = n; n -= k }
+    let g = { p: u64 => let r = p; { q => q + r + p } }
+    let has = v.get(0) is .Some(only) && only.qty > 0
+    match load(z)? { Line { sku, qty } if qty > n => qty, Line { qty: other, .. } => { let sku = other; sku } }
+}
+"#
+
+fn in_scope(cx: server.Context) -> str {
+    // Of two with the same name the later one counts.
+    let all = ["${l.name} ${if cx.local(l.name) is .Some(seen) { seen.s } else { 0 }} ${l.ty.to_text()}" for l in cx.locals]
+    all.sort()
+    std.text.join(all, ", ")
+}
+
+test "what is in scope is the same for many places at once" {
+    let p = only("$SHOP$BRANCHES")
+    let .Some(c) = p.ws.open_code(p.file) else { fail std.NotFound {} }
+    let .Some(all) = p.ws.named("shop.all") else { fail std.NotFound {} }
+    let span = p.ws.decl(all).span
+    let stops: Vec<u64> = []
+    for t in c.ts { if t.s >= span.s && t.e <= span.e { for at in [t.s, t.s + 1, t.e] { if stops.is_empty() || stops[stops.len() - 1] < at { stops.push(at) } } } }
+    let seen: Vec<(u64, str)> = []
+    c.each_context(.Some(all), stops) { at, mut cx => seen.push((at, in_scope(cx))) }
+    assert seen.len() == stops.len()
+    for (at, names) in seen { assert (at, in_scope(c.context(at))) == (at, names.clone()) }
+}
+
+// Tokens
+
+fn token_texts(source: str) -> str {
+    let lexed = server.lex(source)
+    std.text.join([with_holes(t, lexed.holes, source) for t in lexed.tokens], " ")
+}
+
+fn with_holes(t: server.Token, holes: [server.Token], source: str) -> str {
+    let text = source[t.s..t.e].clone()
+    if t.holes.is_empty() { text } else { "<${std.text.join([with_holes(x, holes, source) for x in holes[t.holes.s..t.holes.e]], " ")}>" }
+}
+
+test "holes end where their brace closes, whatever stands inside" {
+    for (source, want) in [
+        (r#""${a "b" }" c"#, "<a \"b\"> c"),
+        (r#""${ {a:{}} }" y"#, "<{ a : { } }> y"),
+        (r#""${"}"}" z"#, "<\"}\"> z"),
+        (r#""${'}'}" q"#, "<'}'> q"),
+        (r#""${r"}"}" w"#, "<r\"}\"> w"),
+        (r#""a ${ "b ${c}" } $d" x"#, "<<c> d> x"),
+        (r#""${a"#, "<a>"),
+    ] { assert token_texts(source) == want }
+}
+
+test "a bracket knows its partner" {
+    let source = "f(a, [b, { c }], d) { // {\n } ] ("
+    let ts = server.code_of(server.lex(source).tokens)
+    for (i, want) in [(1u64, "{ } ] ("), (4, ", d ) { } ] ("), (7, "] , d ) { } ] ("), (14, "] (")] {
+        assert std.text.join([source[t.s..t.e].clone() for t in ts[server.skip(ts, i, ts.len())..]], " ") == want
+    }
+    assert server.skip(ts, ts.len() - 1, ts.len()) == ts.len() && server.skip(ts, 1, 5) == 5
+}
+
+/// A list of lists of lists.
+fn deep(n: u64) -> (str, u64) {
+    let text = "${"Vec<".repeat(n)}u64${">".repeat(n)}"
+    let (ty, next) = server.parse_type(text, server.code_of(server.lex(text).tokens), 0, 3 * n + 1)
+    (ty.to_text(), next)
+}
+
+test "a type nested past all reason is unknown, a deep one is not" {
+    assert deep(2) == ("Vec<Vec<u64>>", 7)
+    assert deep(30).0.contains("u64") && !deep(500).0.contains("u64") && deep(500).1 == 1501
+}

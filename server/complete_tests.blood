@@ -1,0 +1,223 @@
+/// Completion and signature help.
+namespace server.project_tests
+
+fn Project.complete(p: Project) -> server.Completion { server.complete(p.ws, p.file, p.at, true) }
+
+fn labels(p: Project) -> Vec<str> { [i.label.clone() for i in p.complete().items] }
+
+/// What is offered in a function of the shop.
+fn in_body(body: str) -> Project { only("$SHOP\nfn probe(v: Vec<Line>, line: Line) {\n    $body\n}\n") }
+
+/// What the item with a label writes.
+fn writes(p: Project, label: str) -> str {
+    for i in p.complete().items { if i.label == label { return i.insert.clone() } }
+    ""
+}
+
+fn has(p: Project, want: [str]) -> bool {
+    let found = labels(p)
+    want.all { w => found.contains(w) }
+}
+
+test "fields and methods of a value" {
+    assert has(in_body("line.‸"), ["sku", "qty", "total"])
+    assert !has(in_body("line.‸"), ["push"])
+    assert has(in_body("v.‸"), ["push", "len", "get_view"])
+    assert has(in_body("v[0].‸"), ["sku", "total"])
+}
+
+test "functions of a type that do not take it are no methods" {
+    assert !has(only("$SHOP\nfn Line.parse(text: str) -> Line { load(1) }\nfn f(line: Line) { line.‸ }"), ["parse"])
+}
+
+test "a call brings its arguments, unless they are there" {
+    assert writes(in_body("v.pu‸"), "push") == r"push(move ${1:x})"
+    assert writes(in_body("v.pu‸(line)"), "push") == "push"
+    let p = in_body("v.pu‸")
+    assert server.complete(p.ws, p.file, p.at, false).items.any { i => i.label == "push" && i.insert == "push" }
+}
+
+test "variants of the enum that is wanted" {
+    assert labels(only("$SHOP\nfn f(s: Status) -> bool { s == .‸ }")) == ["Open", "Paid", "Refunded"]
+    assert writes(only("$SHOP\nfn f(s: Status) {\n    match s {\n        .‸\n    }\n}"), "Refunded") == r"Refunded { ${1:at}, ${2:reason} } => $0"
+}
+
+test "a function body is no struct literal, whatever type it returns" {
+    assert labels(in_body("let l = Line { sku: \"a\", ‸ }")) == ["qty"]
+    for head in ["-> Line", "-> shop.Line", "-> Vec<Line>", "-> Line fails { TooMany }", "-> Line fails TooMany", "-> Line needs { std.sys.Stdio }"] {
+        let p = only("$SHOP\nfn probe(q: u64) $head {\n    ‸\n}\n")
+        assert has(p, ["q", "let", "load"]) && !has(p, ["sku"])
+    }
+    assert has(only("$SHOP\nfn probe(q: u64) -> Line {\n    Line { ‸ }\n}\n"), ["sku"])
+    assert has(only("$SHOP\nfn probe() -> str { \"$${Line { ‸ }}\" }\n"), ["sku"])
+}
+
+/// The string in which something was accepted at the cursor.
+fn accepted(text: str, label: str) -> str {
+    let p = project([("sub.blood", "namespace app.sub\npub const LIMIT: u64 = 3\npub fn limit_of(n: u64) -> u64 { n }\n"), ("main.blood", "namespace app\nfn f(line: str) -> str { $text }\n")])
+    let c = p.complete()
+    let start = "namespace app\nfn f(line: str) -> str { ".len()
+    let source = p.text()
+    for i in c.items { if i.label == label { return "${source[start..c.s]}${i.insert}${source[c.e..source.len() - 3]}" } }
+    ""
+}
+
+test "a path or a call after a dollar gets braces, a plain name stays plain" {
+    assert has(in_body(r#"let s = "n: ${li‸}""#), ["line"])
+    assert accepted(r#""v $LIM‸""#, "sub.LIMIT") == r#""v ${sub.LIMIT}""#
+    assert accepted(r#""v $lim‸ it""#, "sub.limit_of") == r#""v ${sub.limit_of(${1:n})} it""#
+    assert accepted(r#""v ${LIM‸}""#, "sub.LIMIT") == r#""v ${sub.LIMIT}""#
+    assert accepted(r#""$li‸ $line""#, "line") == r#""$line $line""#
+    // The hole before it is another expression.
+    assert accepted(r#""${line.} $li‸""#, "line") == r#""${line.} $line""#
+    assert accepted(r#""$le‸""#, "let") == ""
+}
+
+test "nothing inside plain text or comments" {
+    assert labels(in_body("let s = \"li‸\"")).is_empty()
+    assert labels(in_body("// li‸")).is_empty()
+}
+
+test "types after a colon" {
+    assert has(in_body("let x: Li‸"), ["Line"]) && !has(in_body("let x: Li‸"), ["let"])
+}
+
+test "services after needs, layers after provide" {
+    assert has(only("$SHOP\nfn f() needs { ‸ } {}"), ["std.sys.Stdio"])
+    assert has(in_body("provide { ‸ } {}"), ["std.sys.Stdio.Null"])
+}
+
+test "fields of a manifest" {
+    let p = project([("package.blood", "Package {\n    name: \"a\"\n    ‸\n}\n")])
+    assert has(p, ["deps", "entry"]) && !has(p, ["name"])
+}
+
+/// The label and the argument at the cursor.
+fn signature(body: str) -> (str, u64) {
+    let p = only("$SHOP\nfn add(a: u64, b: str) -> u64 { a }\nfn f(line: Line) {\n    $body\n}")
+    if server.signature_help(p.ws, p.file, p.at) is .Some(s) { (s.label.clone(), s.active) } else { ("", 0) }
+}
+
+test "signature help follows the argument" {
+    let add = "shop.add(a: u64, b: str) -> u64"
+    assert signature("add(‸") == (add.clone(), 0)
+    assert signature("add(1, ‸)") == (add.clone(), 1)
+    assert signature("add(b: \"‸\")") == (add.clone(), 1)
+    assert signature("line.total(‸)") == ("shop.Line.total(price: u64) -> u64", 0)
+    assert signature("let x = ‸1") == ("", 0)
+}
+
+// Names of elsewhere
+
+test "names from other namespaces come by their full name" {
+    assert has(project([("a.blood", "namespace util.money\n\npub fn round_up(n: u64) -> u64 { n }\n"), ("b.blood", "namespace app\n\nfn f() {\n    roun‸\n}\n")]), ["util.money.round_up"])
+    let hidden = project([("a.blood", "namespace util\n\npriv fn hidden() {}\n"), ("b.blood", "namespace app\n\nfn f() {\n    hidd‸\n}\n")])
+    assert !labels(hidden).any { l => l.contains("hidden") }
+}
+
+/// What is offered to write in `p.b`, beside a parent, a sibling and a child.
+fn offered(body: str, more: str) -> Vec<str> {
+    let files = tree()
+    files.push(("b.blood", "namespace p.b\n$more\npub fn mine() -> u8 { 1 }\nfn probe(n: u8) {\n    $body\n}\n"))
+    [i.insert.clone() for i in project(files).complete().items]
+}
+
+pub fn tree() -> Vec<(str, str)> {
+    [
+        ("parent.blood", "namespace p\npub fn who() -> u8 { 1 }\npub struct Par { n: u8 }\npub trait Tr { fn go(x: Self) -> u8; }\n"),
+        ("sib.blood", "namespace p.sib\npub fn who() -> u8 { 1 }\n"),
+        ("child.blood", "namespace p.b.kid\npub fn low() -> u8 { 1 }\n"),
+        ("root.blood", "namespace other\npub fn far() -> u8 { 1 }\n"),
+    ]
+}
+
+test "names of a parent namespace are offered by their full path" {
+    let who = offered("wh‸", "")
+    assert who.contains("p.who()") && who.contains("p.sib.who()") && !who.contains("who()")
+    let types = offered("let x: Pa‸", "")
+    assert types.contains("p.Par") && !types.contains("Par")
+    assert offered("m‸", "").contains("mine()") && offered("lo‸", "").contains("kid.low()")
+}
+
+test "a local hides what starts with its name" {
+    let mine = offered("let mine = 1\n    let kid = 2\n    let p = 3\n    mi‸", "")
+    assert mine.contains("mine") && !mine.contains("p.b.mine()")
+    assert offered("let kid = 2\n    lo‸", "").contains("p.b.kid.low()")
+}
+
+test "a path that starts with a reserved word is escaped" {
+    let all = offered("re‸", "pub fn r#return() {}\n")
+    assert all.contains("r#return()") && all.contains("return")
+}
+
+// Privacy
+
+const PRIVATE: str = "namespace p.a
+
+priv fn hid() -> u64 { 1 }
+priv struct Hs { n: u64 }
+priv const HK: u64 = 3
+priv service Hv { fn hit() -> u64; }
+pub struct St { pub x: u64, priv y: u64, z: u64 }
+pub struct Open { x: u64 }
+pub fn St.new() -> St { St { x: 1, y: 2, z: 3 } }
+priv fn St.sec(s: St) -> u64 { s.y }
+priv layer Hv.One: Hv { fn hit() -> u64 { 1 } }
+"
+
+/// Where something can be written: the file of the private names, another one of their namespace, one of a namespace below or
+/// above, another package, and one of another package that has the same namespace.
+const PLACES: [(str, str); 6] = [("p/a.blood", "p.a"), ("p/b.blood", "p.a"), ("p/b.blood", "p.a.kid"), ("p/b.blood", "p"), ("q/b.blood", "q"), ("q/b.blood", "p.a")]
+
+/// In which of the places a name is offered: a `+` or a `-` for each.
+fn known(body: str, label: str) -> str {
+    let out = ""
+    for (path, ns) in PLACES {
+        let code = "fn probe(s: p.a.St) {\n    $body\n}\n"
+        let files: Vec<(str, str)> = [("workspace.blood", "Workspace { members: [\"p\", \"q\"] }\n"), ("p/package.blood", "Package { name: \"p\" }\n"), ("q/package.blood", "Package { name: \"q\" }\n")]
+        if path == "p/a.blood" {
+            files.push((path.clone(), "$PRIVATE\n$code"))
+        } else {
+            files.push(("p/a.blood", PRIVATE))
+            files.push((path.clone(), "namespace $ns\n\n$code"))
+        }
+        out.push(if has(project(files), [label.clone()]) { "+" } else { "-" })
+    }
+    out
+}
+
+test "a private item is known in its namespace and package" {
+    assert known("hi‸", "hid") == "++----"
+    assert known("let x: H‸", "Hs") == "++----"
+    assert known("HK‸", "HK") == "++----"
+    // By its full name only in its file.
+    assert known("p.a.‸", "hid") == "+-----"
+    assert known("p.a.‸", "Hs") == "+-----"
+    assert known("p.a.‸", "St") == "++++++"
+}
+
+test "a private function of a type stays in its file" {
+    assert known("s.‸", "sec") == "+-----"
+    assert known("p.a.St.‸", "sec") == "+-----"
+    assert known("provide { ‸ } {}", "Hv.One").starts_with("+-")
+}
+
+test "a private field is read in its package, and written in its namespace too" {
+    assert known("s.‸", "y") == "++++--"
+    assert known("s.‸", "z") == "++++++"
+    assert known("s.‸ = 3", "y") == "++----"
+    assert known("s.‸ += 3", "y") == "++----"
+    assert known("s.‸ == 3", "y") == "++++--"
+    // It seals the whole literal.
+    assert known("let t = p.a.St { ‸ }", "y") == "++----"
+    assert known("let t = p.a.St { ‸ }", "x") == "++----"
+    assert known("let p.a.St { ‸ } = s", "x") == "++----"
+    assert known("let t = p.a.Open { ‸ }", "x") == "++++++"
+}
+
+test "nothing private of the library is offered" {
+    let items = only("namespace app\nfn f(m: Map<str, u64>) {\n    m.‸\n}\n").complete().items
+    items.sort_by { a, b => a.sort.cmp(b.sort) }
+    // A method comes first.
+    assert items[0].kind == 2 && !items.any { i => i.label == "slots" }
+}

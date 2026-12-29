@@ -1,0 +1,242 @@
+/// Types as they are written, read from tokens.
+namespace server
+
+/// How a value is passed, as written before its name or its type.
+@derive(Copy, Eq)
+pub enum Mode {
+    Plain
+    Mut
+    Move
+    View
+    Dyn
+}
+
+@derive(Copy, Eq)
+pub enum Shape {
+    /// Not written, not readable or not known.
+    Unknown
+    /// A dotted path as written. Its arguments are the parts.
+    Path
+    /// `(A, B)`. Without parts it is what a function without a result gives.
+    Tuple
+    /// `[T]`, of one part.
+    Slice
+    /// `(A, B) -> C`: the parameters, then the result.
+    Function
+}
+
+@derive(Eq)
+pub struct Type {
+    pub mode: Mode = .Plain
+    pub shape: Shape
+    pub name: str = ""
+    pub parts: Vec<Type> = []
+}
+
+pub fn Type.unknown() -> Type { Type { shape: .Unknown } }
+
+pub fn Type.unit() -> Type { Type { shape: .Tuple } }
+
+pub fn Type.path(move name: str, move args: Vec<Type>) -> Type { Type { shape: .Path, name, parts: args } }
+
+pub fn Type.named(name: str) -> Type { Type { shape: .Path, name: name.clone() } }
+
+pub fn Type.slice_of(move item: Type) -> Type { Type { shape: .Slice, parts: [move item] } }
+
+pub fn Type.tuple(move items: Vec<Type>) -> Type { Type { shape: .Tuple, parts: items } }
+
+pub fn Type.function(move params: Vec<Type>, move result: Type) -> Type {
+    params.push(move result)
+    Type { shape: .Function, parts: params }
+}
+
+pub fn Type.is_unknown(t: Type) -> bool { t.shape is .Unknown }
+
+pub fn Type.is_unit(t: Type) -> bool { t.shape is .Tuple && t.parts.len() == 0 }
+
+pub fn Type.is_function(t: Type) -> bool { t.shape is .Function }
+
+/// What a function type takes.
+pub fn Type.params(t: Type) -> [Type] requires t.shape is .Function { t.parts[..t.parts.len() - 1] }
+
+/// What a function type gives.
+pub fn Type.result(t: Type) -> view Type requires t.shape is .Function { t.parts[t.parts.len() - 1] }
+
+/// Whether every part of the type is known.
+pub fn Type.is_known(t: Type) -> bool {
+    if t.shape is .Unknown || t.name == "_" { return false }
+    for part in t.parts {
+        if !part.is_known() { return false }
+    }
+    true
+}
+
+/// How a word says a value is passed.
+pub fn Mode.of_word(w: Word) -> Mode {
+    match w {
+        .Mut => .Mut
+        .Move => .Move
+        .View => .View
+        .Dyn => .Dyn
+        _ => .Plain
+    }
+}
+
+/// The type as source text, with `_` for what is not known.
+pub fn Type.to_text(t: Type) -> str {
+    let out = ""
+    t.write_to(mut out)
+    out
+}
+
+pub fn Type.write_to(t: Type, mut out: str) {
+    match t.mode {
+        .Plain => {}
+        .Mut => out.push("mut ")
+        .Move => out.push("move ")
+        .View => out.push("view ")
+        .Dyn => out.push("dyn ")
+    }
+    match t.shape {
+        .Unknown => out.push("_")
+        .Path => {
+            out.push(t.name)
+            if t.parts.len() > 0 {
+                out.push("<")
+                write_types(t.parts, mut out)
+                out.push(">")
+            }
+        }
+        .Tuple => {
+            out.push("(")
+            write_types(t.parts, mut out)
+            out.push(")")
+        }
+        .Slice => {
+            out.push("[")
+            write_types(t.parts, mut out)
+            out.push("]")
+        }
+        .Function => {
+            let params = t.params()
+            let bare = params.len() == 1 && params[0].mode is .Plain && !(params[0].shape is .Tuple)
+            if !bare { out.push("(") }
+            write_types(params, mut out)
+            if !bare { out.push(")") }
+            out.push(" -> ")
+            t.result().write_to(mut out)
+        }
+    }
+}
+
+priv fn write_types(types: [Type], mut out: str) {
+    for i in 0..types.len() {
+        if i > 0 { out.push(", ") }
+        types[i].write_to(mut out)
+    }
+}
+
+/// Real code nests types 10 deep and items 2: what goes on much further is not worth a stack overflow.
+const MAX_DEPTH: u64 = 64
+
+/// Parses one type at `i`. Returns it, unknown when unreadable, and the index after it, at most `end`.
+pub fn parse_type(text: str, ts: [Token], i: u64, end: u64) -> (Type, u64) { nested_type(text, ts, i, end, 0) }
+
+priv fn nested_type(text: str, ts: [Token], i: u64, end: u64, depth: u64) -> (Type, u64) {
+    if depth > MAX_DEPTH { return (Type.unknown(), end) }
+    let (found, next) = type_at(text, ts, i, end, depth + 1)
+    (found, std.num.min(next, end))
+}
+
+priv fn type_at(text: str, ts: [Token], from: u64, end: u64, depth: u64) -> (Type, u64) {
+    let i = from
+    let mode: Mode = .Plain
+    while i < end && word_at(ts, i) is .Mut | .Move | .View | .Dyn {
+        mode = Mode.of_word(ts[i].word)
+        i += 1
+    }
+    if i >= end || i >= ts.len() { return (Type.unknown(), i) }
+    let found: Type = match ts[i].word {
+        .OpenParen => {
+            let close = skip(ts, i, end)
+            let parts = type_list(text, ts, i + 1, close - 1, depth)
+            i = close
+            if i < end && word_at(ts, i) is .Arrow { return arrow_type(text, ts, i, end, move parts, mode, depth) }
+            if parts.len() == 1 && !(word_at(ts, close - 2) is .Comma) {
+                parts.pop() ?? Type.unknown()
+            } else {
+                Type.tuple(parts)
+            }
+        }
+        .OpenBracket => {
+            let close = skip(ts, i, end)
+            let (item, _) = nested_type(text, ts, i + 1, close - 1, depth)
+            i = close
+            Type.slice_of(item)
+        }
+        .Bar | .Or => {
+            let parts: Vec<Type> = []
+            if ts[i].word is .Bar {
+                let j = i + 1
+                while j < end && !(word_at(ts, j) is .Bar) { j += 1 }
+                if j >= end { return (Type.unknown(), end) }
+                parts = type_list(text, ts, i + 1, j, depth)
+                i = j
+            }
+            i += 1
+            if word_at(ts, i) is .Arrow { return arrow_type(text, ts, i, end, move parts, mode, depth) }
+            return (Type { mode, ..Type.function(parts, Type.unit()) }, i)
+        }
+        .Fn if word_at(ts, i + 1) is .OpenParen => return nested_type(text, ts, i + 1, end, depth)
+        _ => {
+            if !(ts[i].kind is .Name) { return (Type.unknown(), i + 1) }
+            let name = text[ts[i].s..ts[i].e].clone()
+            i += 1
+            while i + 1 < end && word_at(ts, i) is .Dot && is_name(ts, i + 1) && ts[i].breaks == 0 {
+                name.push(".")
+                name.push(text[ts[i + 1].s..ts[i + 1].e])
+                i += 2
+            }
+            let args: Vec<Type> = []
+            if i < end && word_at(ts, i) is .Less {
+                if skip_angles(ts, i, end, false) is .Some(close) {
+                    args = type_list(text, ts, i + 1, close - 1, depth)
+                    i = close
+                }
+            }
+            Type.path(name, args)
+        }
+    }
+    if !(mode is .Plain) && !found.is_unknown() { found.mode = mode }
+    if i < end && word_at(ts, i) is .Arrow && !found.is_unknown() { return arrow_type(text, ts, i, end, [move found], .Plain, depth) }
+    (found, i)
+}
+
+priv fn arrow_type(text: str, ts: [Token], from: u64, end: u64, move params: Vec<Type>, mode: Mode, depth: u64) -> (Type, u64) {
+    let (result, i) = nested_type(text, ts, from + 1, end, depth)
+    while i < end && word_at(ts, i) is .From | .Fails {
+        i = if word_at(ts, i + 1) is .OpenBrace { skip(ts, i + 1, end) } else { nested_type(text, ts, i + 1, end, depth).1 }
+    }
+    (Type { mode, ..Type.function(params, result) }, i)
+}
+
+/// The types between two brackets.
+pub fn parse_types(text: str, ts: [Token], from: u64, end: u64) -> Vec<Type> { type_list(text, ts, from, end, 0) }
+
+priv fn type_list(text: str, ts: [Token], from: u64, end: u64, depth: u64) -> Vec<Type> {
+    let out: Vec<Type> = []
+    let i = from
+    while i < end {
+        if word_at(ts, i) is .Comma | .Semicolon {
+            i += 1
+            continue
+        }
+        // `name: T` inside a closure type.
+        if i + 1 < end && is_name(ts, i) && word_at(ts, i + 1) is .Colon { i += 2 }
+        let (found, next) = nested_type(text, ts, i, end, depth)
+        out.push(found)
+        i = std.num.max(next, i + 1)
+        while i < end && !(word_at(ts, i) is .Comma) { i += 1 }
+    }
+    out
+}

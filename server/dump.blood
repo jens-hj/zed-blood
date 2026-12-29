@@ -1,0 +1,119 @@
+/// Prints what the server makes of source files, to compare it with something else.
+namespace server.dump
+
+priv fn show_tokens(mut out: std.bytes.Bytes, tokens: [server.Token], holes: [server.Token], text: str, depth: u64) {
+    for t in tokens {
+        for _ in 0..depth { out.push_str(" ") }
+        let kind = match t.kind {
+            .Name => "id"
+            .Number => "num"
+            .Text => "str"
+            .Char => "char"
+            .Comment => "com"
+            .Doc => "doc"
+            .Mark => "p"
+        }
+        out.push_str("$kind ${t.s} ${t.e} ${t.breaks} ${t.close}")
+        if t.tagged { out.push_str(" tag") }
+        if t.hole { out.push_str(" hole") }
+        out.push_str("\n")
+        if holes.len() > 0 && !t.holes.is_empty() { show_tokens(mut out, holes[t.holes.s..t.holes.e], holes, text, depth + 1) }
+    }
+}
+
+priv fn show_slots(mut out: std.bytes.Bytes, what: str, slots: [server.Slot]) {
+    for f in slots {
+        let access = match f.access {
+            .Bare => ""
+            .Pub => "pub"
+            .Priv => "priv"
+        }
+        out.push_str("  $what ${f.name} : ${f.ty.to_text()} [$access] ${f.has_default} ${f.span.s} ${f.span.e} ${std.json.encode(f.text)} ${std.json.encode(f.doc)}\n")
+    }
+}
+
+priv fn show_row(mut out: std.bytes.Bytes, what: str, row: Option<server.Row>) {
+    if row is .Some(r) {
+        let at = if r.close is .Some(c) { "$c" } else { "-1" }
+        out.push_str("  $what ${std.text.join(r.names, ",")} $at\n")
+    }
+}
+
+priv fn show_decls(mut out: std.bytes.Bytes, parsed: server.Parsed) {
+    if parsed.manifest is .Some(m) {
+        let kind = if m.kind is .Package { "Package" } else { "Workspace" }
+        out.push_str("$kind ${m.name}|${m.src}|${m.toolchain}|${std.text.join(m.deps, ",")}|${std.text.join(m.members, ",")}\n")
+    }
+    for d in parsed.decls {
+        let kind = match d.kind {
+            .Fn => "fn"
+            .Struct => "struct"
+            .Enum => "enum"
+            .Const => "const"
+            .Type => "type"
+            .Trait => "trait"
+            .Impl => "impl"
+            .Service => "service"
+            .Layer => "layer"
+            .Bundle => "bundle"
+            .Test => "test"
+            .Prop => "prop"
+        }
+        let parent: str = if d.parent is .Some(p) { parsed.decls[p].full.clone() } else { "" }
+        let body: str = if d.body is .Some(b) { "${b.s}-${b.e}" } else { "" }
+        out.push_str("$kind ${d.full} | ${d.owner} | ${d.short} | ${d.host} | ${d.ns} | $parent\n")
+        out.push_str("  at ${d.span.s} ${d.span.e} ${d.name_span.s} ${d.name_span.e} ${if d.kind is .Fn { d.head_end } else { 0 }} $body\n")
+        out.push_str("  sig ${std.json.encode(d.sig)} ${std.json.encode(d.doc)}\n")
+        out.push_str("  type ${d.ret.to_text()} ${d.ty.to_text()} | ${std.text.join(d.derives, ",")} | ${std.text.join(d.serves, ",")}\n")
+        show_row(mut out, "needs", d.needs)
+        show_row(mut out, "fails", d.fails)
+        for t in d.type_params { out.push_str("  <${t.name}: ${std.text.join(t.bounds, "+")}>\n") }
+        show_slots(mut out, "param", d.params)
+        show_slots(mut out, "field", d.fields)
+        for v in d.variants {
+            out.push_str("  variant ${v.name} ${v.span.s} ${v.span.e} ${v.positional} ${std.json.encode(v.text)} ${std.json.encode(v.doc)}\n")
+            show_slots(mut out, "of", v.fields)
+        }
+    }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let list = std.sys.Fs.read_text(args[1]) ?? ""
+        let out = std.bytes.Bytes.new()
+        for path in list.lines() {
+            let text = std.sys.Fs.read_text(path) ?? ""
+            out.push_str("=$path\n")
+            match args[0] {
+                "tokens" => {
+                    let lexed = server.lex(text)
+                    show_tokens(mut out, lexed.tokens, lexed.holes, text, 0)
+                    out.push_str("-\n")
+                    show_tokens(mut out, server.code_of(lexed.tokens), [], text, 0)
+                }
+                "decls" => show_decls(mut out, server.parse(text))
+                "lines" => {
+                    let lines = server.Lines.new(text)
+                    let at: u64 = 0
+                    while at <= text.len() {
+                        if text.is_char_boundary(at) {
+                            let p = lines.position(text, at)
+                            let further = server.Position { line: p.line, character: p.character + 40 }
+                            out.push_str("$at ${p.line} ${p.character} ${lines.offset(text, p)} ${lines.offset(text, further)}\n")
+                        }
+                        at += 97
+                    }
+                    out.push_str("${std.json.encode(server.indent_unit(text))}\n")
+                }
+                "parse" => out.push_str("${server.parse(text).decls.len()}\n")
+                _ => {}
+            }
+            if out.len() > 1_000_000 {
+                std.sys.Stdio.write_out(out)?
+                out.clear()
+            }
+        }
+        std.sys.Stdio.write_out(out)?
+    }
+}

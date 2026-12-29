@@ -1,0 +1,7 @@
+/// The language server behind the Zed extension. It runs the toolchain's own `blood lsp`, passes on everything
+/// that answers, and fills in what it does not do yet.
+Package {
+    name: "server"
+    entry: "server.main"
+    toolchain: "0.0.26"
+}

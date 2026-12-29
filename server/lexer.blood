@@ -1,0 +1,331 @@
+/// Tokens for Blood source. Any text has some: nothing in here fails. A string may span lines, so one that is not
+/// closed runs to the end.
+namespace server
+
+/// Holes inside holes: past this depth a `${` is plain text.
+const MAX_HOLES: u64 = 32
+
+/// The tokens of a file, and apart from them those inside its strings' `$name` and `${expr}` holes.
+pub struct Lexed {
+    pub tokens: Vec<Token>
+    pub holes: Vec<Token>
+}
+
+pub fn lex(text: str) -> Lexed {
+    let holes: Vec<Token> = []
+    let (tokens, _) = lex_part(text, 0, text.len(), 0, mut holes)
+    Lexed { tokens, holes }
+}
+
+@inline
+priv fn starts_name(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' }
+
+@inline
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+@inline
+priv fn in_name(b: u8) -> bool { starts_name(b) || is_digit(b) }
+
+/// The byte at `i`, or 0 past the end.
+@inline
+priv fn byte_at(text: [u8], i: u64) -> u8 { if i < text.len() { text[i] } else { 0 } }
+
+/// The end of the run of name characters from `i`.
+priv fn name_end(text: [u8], from: u64, to: u64) -> u64 {
+    let i = from
+    while i < to && in_name(text[i]) { i += 1 }
+    i
+}
+
+/// Lexes `from..to`. Inside a hole (`depth` > 0) it stops at the brace that closes it. Returns where it stopped.
+priv fn lex_part(source: str, from: u64, to: u64, depth: u64, mut holes: Vec<Token>) -> (Vec<Token>, u64) {
+    let text: [u8] = source
+    let out: Vec<Token> = []
+    let braces: u64 = 0
+    let breaks: u64 = 0
+    let i = from
+    while i < to {
+        let c = text[i]
+        if c == '\n' {
+            breaks += 1
+            i += 1
+            continue
+        }
+        if c == ' ' || c == '\t' || c == '\r' {
+            i += 1
+            continue
+        }
+        if c == 0xEF && byte_at(text, i + 1) == 0xBB && byte_at(text, i + 2) == 0xBF {
+            i += 3
+            continue
+        }
+        let kind: TokenKind = .Mark
+        let word: Word = .Other
+        let e = i + 1
+        let tagged = false
+        let inside = Span { s: 0, e: 0 }
+        if c == '/' && byte_at(text, i + 1) == '/' {
+            e = std.bytes.find_byte(text, i, to, '\n')
+            kind = if byte_at(text, i + 2) == '/' { .Doc } else { .Comment }
+        } else if c == '#' && i == 0 && byte_at(text, 1) == '!' {
+            e = std.bytes.find_byte(text, 0, to, '\n')
+            kind = .Comment
+        } else if starts_name(c) {
+            let next = byte_at(text, i + 1)
+            let raw: Option<u64> = if c == 'r' && (next == '"' || next == '#') { raw_end(text, i, to) } else { .None }
+            if raw is .Some(end) {
+                kind = .Text
+                e = end
+            } else if c == 'r' && next == '#' && starts_name(byte_at(text, i + 2)) {
+                kind = .Name
+                e = name_end(text, i + 3, to)
+            } else if (c == 'b' || c == 'c') && next == '"' {
+                kind = .Text
+                e = plain_end(text, i + 2, to)
+            } else {
+                kind = .Name
+                e = name_end(text, i + 1, to)
+                word = Word.of_name(source[i..e])
+            }
+        } else if is_digit(c) {
+            kind = .Number
+            e = number_end(text, i)
+            // `0..n` and `t.0.x` keep their dots.
+            if out.len() > 0 && out[out.len() - 1].word is .Dot && out[out.len() - 1].e == i {
+                e = i
+                while is_digit(byte_at(text, e)) { e += 1 }
+            }
+            e = std.num.min(name_end(text, e, text.len()), to)
+        } else if c == '"' {
+            tagged = out.len() > 0 && out[out.len() - 1].kind is .Name && out[out.len() - 1].e == i
+            kind = .Text
+            let (end, sub) = string_end(source, i, to, depth, mut holes)
+            e = end
+            if sub.len() > 0 {
+                let s = holes.len()
+                holes.append_copy(sub)
+                inside = Span { s, e: holes.len() }
+            }
+        } else if c == '\'' {
+            kind = .Char
+            e = char_end(text, i, to)
+        } else {
+            if depth > 0 {
+                if c == '{' {
+                    braces += 1
+                } else if c == '}' {
+                    if braces == 0 { break }
+                    braces -= 1
+                }
+            }
+            let (mark, len) = Word.of_mark(text[i..], to - i)
+            word = mark
+            // What is not ours to know is one token per character.
+            e = if c < 0x80 { i + len } else { char_after(text, i, to) }
+        }
+        out.push(Token { kind, word, tagged, s: i, e, breaks, holes: inside })
+        breaks = 0
+        i = e
+    }
+    (out, std.num.min(i, to))
+}
+
+/// The end of the character that starts at `i`.
+priv fn char_after(text: [u8], from: u64, to: u64) -> u64 {
+    let i = from
+    i += 1
+    while i < to && text[i] >= 0x80 && text[i] < 0xC0 { i += 1 }
+    i
+}
+
+/// The end of the number at `i`, without its suffix.
+priv fn number_end(text: [u8], i: u64) -> u64 {
+    if text[i] == '0' {
+        let e = i + 2
+        match byte_at(text, i + 1) {
+            'x' | 'X' => while is_hex(byte_at(text, e)) { e += 1 }
+            'o' | 'O' => while in_range(byte_at(text, e), '0', '7') { e += 1 }
+            'b' | 'B' => while in_range(byte_at(text, e), '0', '1') { e += 1 }
+            _ => {}
+        }
+        if e > i + 2 { return e }
+    }
+    let e = digits_end(text, i + 1)
+    if byte_at(text, e) == '.' && is_digit(byte_at(text, e + 1)) { e = digits_end(text, e + 2) }
+    let exponent = byte_at(text, e)
+    if exponent == 'e' || exponent == 'E' {
+        let sign = byte_at(text, e + 1)
+        let from = if sign == '-' || sign == '+' { e + 2 } else { e + 1 }
+        let end = digits_end(text, from)
+        if end > from { e = end }
+    }
+    e
+}
+
+priv fn in_range(b: u8, lo: u8, hi: u8) -> bool { (b >= lo && b <= hi) || b == '_' }
+
+priv fn is_hex(b: u8) -> bool { is_digit(b) || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') || b == '_' }
+
+priv fn digits_end(text: [u8], from: u64) -> u64 {
+    let i = from
+    while in_range(byte_at(text, i), '0', '9') { i += 1 }
+    i
+}
+
+/// The end of a character literal, or just past the quote when it is none.
+priv fn char_end(text: [u8], i: u64, to: u64) -> u64 {
+    let e = i + 1
+    if byte_at(text, e) == '\\' {
+        e += 2
+    } else if e < to && text[e] != '\n' {
+        e = char_after(text, e, to)
+    }
+    while e < to && text[e] != '\'' && text[e] != '\n' && e - i < 12 { e += 1 }
+    if byte_at(text, e) == '\'' { e + 1 } else { i + 1 }
+}
+
+/// The end of `r"..."` or `r#"..."#` at `i`, or nothing when this is not such a string.
+priv fn raw_end(text: [u8], i: u64, to: u64) -> Option<u64> {
+    let j = i + 1
+    while byte_at(text, j) == '#' { j += 1 }
+    let hashes = j - i - 1
+    if byte_at(text, j) != '"' { return .None }
+    let e = j + 1
+    while e + hashes < to {
+        e = std.bytes.find_byte(text, e, to, '"')
+        if e + hashes >= to { break }
+        let n: u64 = 0
+        while n < hashes && text[e + 1 + n] == '#' { n += 1 }
+        if n == hashes { return .Some(e + 1 + hashes) }
+        e += 1
+    }
+    .Some(to)
+}
+
+/// The end of a string without holes whose text starts at `i`.
+priv fn plain_end(text: [u8], from: u64, to: u64) -> u64 {
+    let i = from
+    while i < to && text[i] != '"' { i += if text[i] == '\\' { 2 } else { 1 } }
+    std.num.min(if byte_at(text, i) == '"' { i + 1 } else { i }, to)
+}
+
+priv fn is_block_quote(text: [u8], i: u64) -> bool {
+    byte_at(text, i) == '"' && byte_at(text, i + 1) == '"' && byte_at(text, i + 2) == '"'
+}
+
+/// The end of the string at `i`, and the tokens in its holes.
+priv fn string_end(source: str, i: u64, to: u64, depth: u64, mut holes: Vec<Token>) -> (u64, Vec<Token>) {
+    let text: [u8] = source
+    let block = is_block_quote(text, i)
+    let quote: u64 = if block { 3 } else { 1 }
+    let sub: Vec<Token> = []
+    let j = i + quote
+    while j < to {
+        let c = text[j]
+        let next = byte_at(text, j + 1)
+        if c == '\\' {
+            j += 2
+        } else if c == '"' && (!block || is_block_quote(text, j)) {
+            return (j + quote, sub)
+        } else if c != '$' {
+            j += 1
+        } else if next == '$' {
+            j += 2
+        } else if next == '{' && depth >= MAX_HOLES {
+            j += 2
+        } else if next == '{' {
+            let (tokens, stop) = lex_part(source, j + 2, to, depth + 1, mut holes)
+            sub.append_copy(tokens)
+            j = stop + 1
+        } else if starts_name(next) {
+            let e = name_end(text, j + 2, to)
+            sub.push(Token { kind: .Name, word: Word.of_name(source[j + 1..e]), hole: true, s: j + 1, e })
+            j = e
+        } else {
+            j += 1
+        }
+    }
+    (std.num.min(j, to), sub)
+}
+
+/// Tokens that carry syntax: without comments, whose line breaks count for the next one, and with brackets paired.
+pub fn code_of(tokens: [Token]) -> Vec<Token> {
+    let out: Vec<Token> = Vec.with_capacity(tokens.len())
+    let breaks: u64 = 0
+    for t in tokens {
+        if t.kind is .Comment | .Doc {
+            breaks += t.breaks
+        } else {
+            out.push(Token { breaks: t.breaks + breaks, ..t })
+            breaks = 0
+        }
+    }
+    pair(mut out)
+    out
+}
+
+/// Records on each opening bracket the index just past its partner, so nobody has to count again.
+priv fn pair(mut tokens: Vec<Token>) {
+    let open: Vec<u64> = []
+    for i in 0..tokens.len() {
+        let w = tokens[i].word
+        if w.opens() {
+            open.push(i)
+        } else if w.closes() {
+            if (try open.pop()).ok() is .Some(b) { tokens[b].close = i + 1 }
+        }
+    }
+}
+
+/// The word of token `i`, or `End` past the last.
+@inline
+pub fn word_at(tokens: [Token], i: u64) -> Word { if i < tokens.len() { tokens[i].word } else { .End } }
+
+/// Whether token `i` is a name, of any word.
+@inline
+pub fn is_name(tokens: [Token], i: u64) -> bool { i < tokens.len() && tokens[i].kind is .Name }
+
+/// Index just past the bracket matching the one at `i`, or `end`.
+pub fn skip(tokens: [Token], from: u64, end: u64) -> u64 {
+    let i = from
+    if i < tokens.len() && tokens[i].word.opens() {
+        return if tokens[i].close == 0 { end } else { std.num.min(tokens[i].close, end) }
+    }
+    let depth: u64 = 0
+    while i < end && i < tokens.len() {
+        let w = tokens[i].word
+        if w.opens() {
+            depth += 1
+        } else if w.closes() {
+            if depth <= 1 { return i + 1 }
+            depth -= 1
+        }
+        i += 1
+    }
+    end
+}
+
+/// Index just past the token at `i`, or past its partner when it opens a bracket.
+pub fn step(tokens: [Token], i: u64, end: u64) -> u64 { if word_at(tokens, i).opens() { skip(tokens, i, end) } else { i + 1 } }
+
+/// Index just past the `>` matching the `<` at `i`, or nothing when this is a comparison. `bounds` admits `T: Trait`.
+pub fn skip_angles(tokens: [Token], from: u64, end: u64, bounds: bool) -> Option<u64> {
+    let i = from
+    let depth: u64 = 0
+    while i < end && i < tokens.len() {
+        let t = tokens[i]
+        match t.word {
+            .Less => depth += 1
+            .Greater => {
+                if depth <= 1 { return .Some(i + 1) }
+                depth -= 1
+            }
+            .OpenParen | .OpenBracket => i = skip(tokens, i, end) - 1
+            .Comma | .Dot | .Arrow | .Bar | .Or | .FatArrow => {}
+            .Colon | .Plus | .Question => if !bounds { return .None }
+            _ => if t.kind is .Mark | .Text | .Char { return .None }
+        }
+        i += 1
+    }
+    .None
+}

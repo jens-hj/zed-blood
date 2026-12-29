@@ -1,0 +1,323 @@
+namespace server
+
+@derive(Copy, Eq)
+pub enum TokenKind {
+    Name
+    Number
+    Text
+    Char
+    Comment
+    Doc
+    Mark
+}
+
+/// What a token says, when that is punctuation or a word the grammar knows. Everything else is `Other`, and `End`
+/// stands past the last token.
+@derive(Copy, Eq)
+pub enum Word {
+    End
+    Other
+
+    OpenParen
+    CloseParen
+    OpenBracket
+    CloseBracket
+    OpenBrace
+    CloseBrace
+    Comma
+    Semicolon
+    Colon
+    Dot
+    Question
+    At
+    Bang
+    Tilde
+    Dollar
+    Less
+    Greater
+    Assign
+    Plus
+    Minus
+    Star
+    Slash
+    Percent
+    Amp
+    Bar
+    Caret
+    RangeInclusive
+    Ellipsis
+    ShiftLeftAssign
+    Arrow
+    FatArrow
+    Equal
+    NotEqual
+    LessEqual
+    GreaterEqual
+    And
+    Or
+    Default
+    PlusAssign
+    MinusAssign
+    StarAssign
+    SlashAssign
+    PercentAssign
+    AmpAssign
+    BarAssign
+    CaretAssign
+    Range
+    DoubleColon
+
+    Namespace
+    Pub
+    Priv
+    Linear
+    Shareable
+    Extern
+    Struct
+    Enum
+    Const
+    Type
+    Trait
+    Impl
+    Service
+    Layer
+    Bundle
+    Fn
+    Test
+    Prop
+    Let
+    Mut
+    Move
+    View
+    Dyn
+    If
+    Else
+    Match
+    Loop
+    While
+    For
+    In
+    Is
+    Break
+    Continue
+    Return
+    Fail
+    Try
+    Catch
+    Provide
+    Defer
+    Errdefer
+    Assert
+    True
+    False
+    SelfValue
+    SelfType
+    Needs
+    Fails
+    Requires
+    Ensures
+    Where
+    From
+    As
+    Derive
+    Scope
+    Fork
+    All
+    Race
+    RaceOk
+}
+
+/// A piece of source text: `s..e` in bytes.
+@derive(Copy)
+pub struct Token {
+    pub kind: TokenKind
+    pub word: Word = .Other
+    /// A string glued to the name before it, as in `sql"..."`.
+    pub tagged: bool = false
+    /// The name of a `$name` hole.
+    pub hole: bool = false
+    pub s: u64
+    pub e: u64
+    /// Line breaks between the token before it and this one.
+    pub breaks: u64 = 0
+    /// On an opening bracket that has a partner: the index just past that partner.
+    pub close: u64 = 0
+    /// On a string: where the tokens of its holes are in `Lexed.holes`.
+    pub holes: Span = Span { s: 0, e: 0 }
+}
+
+@derive(Copy, Eq)
+pub struct Span {
+    pub s: u64
+    pub e: u64
+}
+
+pub fn Span.is_empty(span: Span) -> bool { span.s == span.e }
+
+pub fn Token.span(t: Token) -> Span { Span { s: t.s, e: t.e } }
+
+/// The word a name is, if the grammar knows it.
+pub fn Word.of_name(name: str) -> Word {
+    match name {
+        "namespace" => .Namespace
+        "pub" => .Pub
+        "priv" => .Priv
+        "linear" => .Linear
+        "shareable" => .Shareable
+        "extern" => .Extern
+        "struct" => .Struct
+        "enum" => .Enum
+        "const" => .Const
+        "type" => .Type
+        "trait" => .Trait
+        "impl" => .Impl
+        "service" => .Service
+        "layer" => .Layer
+        "bundle" => .Bundle
+        "fn" => .Fn
+        "test" => .Test
+        "prop" => .Prop
+        "let" => .Let
+        "mut" => .Mut
+        "move" => .Move
+        "view" => .View
+        "dyn" => .Dyn
+        "if" => .If
+        "else" => .Else
+        "match" => .Match
+        "loop" => .Loop
+        "while" => .While
+        "for" => .For
+        "in" => .In
+        "is" => .Is
+        "break" => .Break
+        "continue" => .Continue
+        "return" => .Return
+        "fail" => .Fail
+        "try" => .Try
+        "catch" => .Catch
+        "provide" => .Provide
+        "defer" => .Defer
+        "errdefer" => .Errdefer
+        "assert" => .Assert
+        "true" => .True
+        "false" => .False
+        "self" => .SelfValue
+        "Self" => .SelfType
+        "needs" => .Needs
+        "fails" => .Fails
+        "requires" => .Requires
+        "ensures" => .Ensures
+        "where" => .Where
+        "from" => .From
+        "as" => .As
+        "derive" => .Derive
+        "scope" => .Scope
+        "fork" => .Fork
+        "all" => .All
+        "race" => .Race
+        "race_ok" => .RaceOk
+        _ => .Other
+    }
+}
+
+/// The punctuation at the start of `tail`, of at most `max` bytes, and its length.
+pub fn Word.of_mark(tail: [u8], max: u64) -> (Word, u64) {
+    let a = tail[0]
+    let b: u8 = if max > 1 { tail[1] } else { 0 }
+    let c: u8 = if max > 2 { tail[2] } else { 0 }
+    if a == '.' && b == '.' && c == '=' { return (.RangeInclusive, 3) }
+    if a == '.' && b == '.' && c == '.' { return (.Ellipsis, 3) }
+    if a == '<' && b == '<' && c == '=' { return (.ShiftLeftAssign, 3) }
+    let pair: Word = match (a, b) {
+        ('-', '>') => .Arrow
+        ('=', '>') => .FatArrow
+        ('=', '=') => .Equal
+        ('!', '=') => .NotEqual
+        ('<', '=') => .LessEqual
+        ('>', '=') => .GreaterEqual
+        ('&', '&') => .And
+        ('|', '|') => .Or
+        ('?', '?') => .Default
+        ('+', '=') => .PlusAssign
+        ('-', '=') => .MinusAssign
+        ('*', '=') => .StarAssign
+        ('/', '=') => .SlashAssign
+        ('%', '=') => .PercentAssign
+        ('&', '=') => .AmpAssign
+        ('|', '=') => .BarAssign
+        ('^', '=') => .CaretAssign
+        ('.', '.') => .Range
+        (':', ':') => .DoubleColon
+        _ => .End
+    }
+    if !(pair is .End) { return (pair, 2) }
+    let single: Word = match a {
+        '(' => .OpenParen
+        ')' => .CloseParen
+        '[' => .OpenBracket
+        ']' => .CloseBracket
+        '{' => .OpenBrace
+        '}' => .CloseBrace
+        ',' => .Comma
+        ';' => .Semicolon
+        ':' => .Colon
+        '.' => .Dot
+        '?' => .Question
+        '@' => .At
+        '!' => .Bang
+        '~' => .Tilde
+        '$' => .Dollar
+        '<' => .Less
+        '>' => .Greater
+        '=' => .Assign
+        '+' => .Plus
+        '-' => .Minus
+        '*' => .Star
+        '/' => .Slash
+        '%' => .Percent
+        '&' => .Amp
+        '|' => .Bar
+        '^' => .Caret
+        _ => .Other
+    }
+    (single, 1)
+}
+
+/// Whether this is a word of the language rather than a name.
+pub fn Word.is_keyword(w: Word) -> bool {
+    match w {
+        .Namespace | .Pub | .Priv | .Struct | .Enum | .Const | .Type | .Trait | .Impl | .Service | .Layer |
+            .Fn | .Let | .Mut | .Move | .View | .If | .Else | .Match | .Loop | .While | .For | .In | .Is |
+            .Break | .Continue | .Return | .Fail | .Try | .Catch | .Provide | .Defer | .Errdefer | .Assert |
+            .True | .False | .SelfValue | .SelfType | .Needs | .Fails | .Requires | .Ensures | .Where | .From |
+            .As => true
+        _ => false
+    }
+}
+
+/// Whether a path cannot start with this word unless it is written `r#word`. After a dot it is a name like any other.
+pub fn Word.is_reserved(w: Word) -> bool {
+    match w {
+        .Namespace | .Priv | .Struct | .Enum | .Const | .Fn | .Let | .Mut | .Move | .If | .Else | .Match |
+            .Loop | .While | .For | .Break | .Continue | .Return | .Fail | .Try | .Provide | .Defer | .Errdefer |
+            .Assert | .True | .False | .SelfType | .Requires | .Ensures | .Test => true
+        _ => false
+    }
+}
+
+/// Whether this opens a bracket.
+pub fn Word.opens(w: Word) -> bool {
+    match w {
+        .OpenParen | .OpenBracket | .OpenBrace => true
+        _ => false
+    }
+}
+
+/// Whether this closes a bracket.
+pub fn Word.closes(w: Word) -> bool {
+    match w {
+        .CloseParen | .CloseBracket | .CloseBrace => true
+        _ => false
+    }
+}

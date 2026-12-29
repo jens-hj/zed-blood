@@ -44,7 +44,7 @@ if (command === 'lint') {
 } else if (command === 'lsp') {
   note({ start: process.pid })
   const editor = new Connection(process.stdin, process.stdout, m => {
-    if (m.method === 'initialize') return editor.send({ id: m.id, result: { serverInfo: { name: 'stub', version: '9' }, capabilities: { hoverProvider: true, textDocumentSync: 1 } } })
+    if (m.method === 'initialize') return void setTimeout(() => editor.send({ id: m.id, result: { serverInfo: { name: 'stub', version: '9' }, capabilities: { hoverProvider: true, textDocumentSync: 1 } } }), +(process.env.BLOOD_START_MS ?? 0))
     if (m.method === 'textDocument/hover') return editor.send({ id: m.id, result: { contents: 'native hover' } })
     if (m.method === 'shutdown') return editor.send({ id: m.id, result: null })
     if (m.method === 'exit') process.exit(0)

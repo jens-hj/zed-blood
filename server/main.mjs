@@ -26,11 +26,14 @@ const bin = flag >= 0 ? argv[flag + 1] : (process.env.BLOOD ?? 'blood')
 const dashes = argv.indexOf('--')
 const nativeArgs = dashes >= 0 ? argv.slice(dashes + 1) : ['lsp']
 
+/** How long to wait, in milliseconds: for `blood lsp` to start, and for files to be read. */
+const PATIENCE = { native: 5000, package: 300, program: 10_000 }
+
 let settings = DEFAULTS
 /** What `settings` is computed from: the user's `initialization_options`, and the latest `settings`. */
 const sources = { initial: undefined, latest: undefined }
-const checkouts = new Checkouts({ bin, log: m => log(m, 2), surveyed: c => pinned(c) })
-/** Open documents: `{uri, version, text, sent, timer, fixed}`, keyed by path. */
+const checkouts = new Checkouts({ bin, log: m => log(m, 2), surveyed: c => pinned(c), finished: c => finished(c) })
+/** Open documents: `{uri, version, text, sent, timer, fixed, at}`, keyed by path. */
 const docs = new Map()
 const diagnostics = new Diagnostics((p, list) => editor.notify('textDocument/publishDiagnostics', { uri: uriOf(p), diagnostics: list }))
 const linter = new Linter({
@@ -45,8 +48,8 @@ let client = {}
 let exiting = false
 /** The version of the toolchain that runs, once it has said so. */
 let running
-/** Resolves when the opened folders have been read. */
-let ready = null
+/** Resolves when we know the programs in the opened folders. */
+let searched = null
 
 const editor = new Connection(process.stdin, process.stdout, message => {
   if (message.method === undefined) return
@@ -107,14 +110,30 @@ const location = ({ path: p, s, e }) => {
 }
 const place = d => (d.sig ? { uri: pathToFileURL(d.sig).href, range: { start: { line: d.line, character: 0 }, end: { line: d.line, character: 0 } } } : location(d))
 
-/** The file and offset a request points at, and the program around it. */
-async function at(params) {
+/** Resolves after some milliseconds, without keeping the process alive. */
+const after = ms => new Promise(r => setTimeout(r, ms, null).unref())
+
+/** The file and offset a request points at, and the program around it, as far as it has been read. */
+function spot(params) {
   const p = pathOf(params.textDocument.uri)
-  await checkouts.known(p)?.load()
   const ws = checkouts.known(p)
   const file = ws?.files.get(p)
   if (!file) return null
   return { ws, file, offset: params.position ? lines(file).offset(params.position) : 0 }
+}
+
+/** The same. Right after a file was opened it waits a moment for the package around it. */
+async function at(params) {
+  const p = pathOf(params.textDocument.uri)
+  const left = (docs.get(p)?.at ?? -Infinity) + PATIENCE.package - performance.now()
+  if (left > 0) await Promise.race([checkouts.known(p)?.nearby, after(left)])
+  return spot(params)
+}
+
+/** The same, for what needs every file: waits for them, though not for ever. */
+async function whole(params) {
+  await Promise.race([checkouts.known(pathOf(params.textDocument.uri))?.done, after(PATIENCE.program)])
+  return spot(params)
 }
 
 // Lifecycle
@@ -130,14 +149,14 @@ async function initialize(params) {
     bin, args: nativeArgs, cwd: fs.existsSync(root) ? root : process.cwd(),
     on: { message: (m, rpc) => guard('blood lsp', () => onNative(m, rpc)), ready: resync, down: onDown, log },
   })
-  ready = Promise.all(folders.map(f => checkouts.addRoot(f)))
-  const [reply] = await Promise.all([
-    native.start({ ...params, initializationOptions: initial, capabilities: { ...client, general: { ...client.general, positionEncodings: ['utf-16'] } } }),
-    ready,
-  ])
-  const theirs = reply?.capabilities ?? {}
-  running = reply?.serverInfo?.version
-  for (const c of checkouts) pinned(c)
+  searched = Promise.all(folders.map(f => checkouts.addRoot(f)))
+  const started = native.start({ ...params, initializationOptions: initial, capabilities: { ...client, general: { ...client.general, positionEncodings: ['utf-16'] } } })
+  started.then(reply => {
+    running = reply?.serverInfo?.version
+    for (const c of checkouts) pinned(c)
+  })
+  // Not later than this, however busy it is: what it can do is asked for once it is there.
+  const theirs = (await Promise.race([started, after(PATIENCE.native)]))?.capabilities ?? {}
   return {
     serverInfo: { name: 'blood', version: running },
     capabilities: {
@@ -178,6 +197,14 @@ function pinned({ root, toolchain }) {
   log(`${root} asks for toolchain ${toolchain}, but ${running} is running. Open that folder, or set the \`toolchain\` setting.`, 2)
 }
 
+/** Hints given while a program was being read, which may know more types now. */
+const early = new WeakSet()
+function finished(c) {
+  if (early.delete(c)) refreshHints()
+}
+
+const refreshHints = () => client.workspace?.inlayHint?.refreshSupport && editor.request('workspace/inlayHint/refresh')
+
 /** Computes the settings anew, so that one taken away leaves nothing behind, and acts on what changed. */
 function configure(changed) {
   const old = settings
@@ -187,7 +214,7 @@ function configure(changed) {
     diagnostics.clear('lint')
   } else if (!old.lint && settings.lint) for (const p of docs.keys()) lint(p)
   const hints = s => JSON.stringify(s.inlay_hints)
-  if (hints(old) !== hints(settings) && client.workspace?.inlayHint?.refreshSupport) editor.request('workspace/inlayHint/refresh')
+  if (hints(old) !== hints(settings)) refreshHints()
 }
 
 function onDown(reason, retrying) {
@@ -266,17 +293,15 @@ function note(method, params) {
   } else if (method === 'textDocument/didOpen') {
     const { uri, version, text } = params.textDocument
     const p = pathOf(uri)
-    const doc = { uri, version, text, sent: text, timer: null, fixed: null }
+    const doc = { uri, version, text, sent: text, timer: null, fixed: null, at: performance.now() }
     docs.set(p, doc)
-    const ws = checkouts.of(p)
-    ws.set(p, text, true)
-    guard('index', () => ws.load())
+    checkouts.opened(p, text)
     lint(p)
   } else if (method === 'textDocument/didSave') {
     const p = pathOf(params.textDocument.uri)
     const doc = docs.get(p)
     if (doc) flush(doc)
-    if (isManifest(p)) guard('index', () => checkouts.changed([p]))
+    if (isManifest(p)) checkouts.changed([p])
     lint(p, true)
   } else if (method === 'textDocument/didClose') {
     const p = pathOf(params.textDocument.uri)
@@ -290,7 +315,7 @@ function note(method, params) {
   else if (method === 'workspace/didChangeWorkspaceFolders') {
     const { added, removed } = params.event
     for (const f of removed) checkouts.removeRoot(pathOf(f.uri))
-    for (const f of added) guard('index', () => checkouts.addRoot(pathOf(f.uri)))
+    for (const f of added) guard(method, () => checkouts.addRoot(pathOf(f.uri)))
   }
 }
 
@@ -320,7 +345,7 @@ async function onDisk(changes) {
   const files = changes.map(c => ({ p: pathOf(c.uri), gone: c.type === 3 })).filter(({ p }) => p.endsWith('.blood'))
   for (const { p, gone } of files) if (gone) diagnostics.drop(p, docs.has(p) ? 'lint' : undefined)
   const manifests = files.map(({ p }) => p).filter(isManifest)
-  if (manifests.length) await checkouts.changed(manifests)
+  if (manifests.length) checkouts.changed(manifests)
   for (const { p, gone } of files) if (!docs.has(p)) await checkouts.touched(p, gone)
 }
 
@@ -377,7 +402,7 @@ const HANDLERS = {
       if (!items.length) return null
       // The edit ends at the cursor: what follows it is the editor's to keep or replace.
       const range = lines(here.file).range(from, Math.min(to, here.offset))
-      return { isIncomplete, items: items.map(({ edit, data, ...i }) => ({ ...i, textEdit: { range, newText: edit }, data: data && { ...data, path: here.file.path } })) }
+      return { isIncomplete: isIncomplete || here.ws.busy, items: items.map(({ edit, data, ...i }) => ({ ...i, textEdit: { range, newText: edit }, data: data && { ...data, path: here.file.path } })) }
     })
   },
 
@@ -431,14 +456,14 @@ const HANDLERS = {
 
   async 'textDocument/implementation'(params) {
     return prefer('implementationProvider', 'textDocument/implementation', params, async () => {
-      const here = await at(params)
+      const here = await whole(params)
       return here && nav.implementations(here.ws, here.file, here.offset).map(place).filter(Boolean)
     })
   },
 
   async 'textDocument/references'(params) {
     return prefer('referencesProvider', 'textDocument/references', params, async () => {
-      const here = await at(params)
+      const here = await whole(params)
       const sym = here && symbolAt(here.ws, here.file, here.offset)
       if (!sym) return null
       const found = await settle(here.ws, sym, nav.references(here.ws, here.file, sym))
@@ -470,8 +495,14 @@ const HANDLERS = {
   async 'textDocument/rename'(params) {
     const theirs = await ask('renameProvider', 'textDocument/rename', params)
     if (theirs) return theirs
-    const here = await at(params)
-    const sym = here && symbolAt(here.ws, here.file, here.offset)
+    let here = await at(params)
+    let sym = here && symbolAt(here.ws, here.file, here.offset)
+    if (here?.ws.busy && !nav.inOneFile(sym)) {
+      here = await whole(params)
+      sym = here && symbolAt(here.ws, here.file, here.offset)
+      // A use in a file we have not read would keep the old name.
+      if (here?.ws.busy) throw fail(`Still indexing (${here.ws.progress}). Try again in a moment.`)
+    }
     const refusal = nav.renamable(sym)
     if (refusal) throw fail(refusal)
     const found = await settle(here.ws, sym, nav.references(here.ws, here.file, sym))
@@ -482,21 +513,22 @@ const HANDLERS = {
 
   async 'textDocument/documentSymbol'(params) {
     return prefer('documentSymbolProvider', 'textDocument/documentSymbol', params, async () => {
-      const here = await at(params)
+      const here = spot(params)
       return here && nav.documentSymbols(here.file, lines(here.file))
     })
   },
 
   async 'workspace/symbol'(params) {
     return prefer('workspaceSymbolProvider', 'workspace/symbol', params, async () => {
-      await ready
+      await searched
+      await Promise.race([Promise.all(checkouts.shown().map(c => c.done)), after(PATIENCE.program)])
       return nav.workspaceSymbols(checkouts.shown().flatMap(c => [...c.files.values()]), params.query ?? '').map(({ path: p, s, e, ...x }) => ({ ...x, location: location({ path: p, s, e }) }))
     })
   },
 
   async 'textDocument/foldingRange'(params) {
     return prefer('foldingRangeProvider', 'textDocument/foldingRange', params, async () => {
-      const here = await at(params)
+      const here = spot(params)
       return here && nav.folds(here.file, lines(here.file))
     })
   },
@@ -506,6 +538,7 @@ const HANDLERS = {
       const here = await at(params)
       const want = settings.inlay_hints
       if (!here || (!want.types && !want.arguments)) return null
+      if (here.ws.busy) early.add(here.ws)
       const table = lines(here.file)
       return inlayHints(here.ws, here.file, table.offset(params.range.start), table.offset(params.range.end), want).map(h => {
         const position = table.position(h.at)
@@ -571,7 +604,7 @@ const HANDLERS = {
 
 /** The edits that format a document, one per run of changed lines, of which `keep` picks some. */
 async function formatted(params, keep) {
-  const here = await at(params)
+  const here = spot(params)
   if (!here || !settings.format) return null
   const { text } = here.file
   const unit = params.options?.insertSpaces === false ? 4 : (params.options?.tabSize ?? 4)

@@ -109,7 +109,7 @@ export function references(ws, file, sym) {
   const key = keyOf(sym, file)
   if (!key) return { sure, unsure }
   const name = sym.name.replace(/^r#/, '')
-  const local = sym.kind === 'local' && !sym.local.param
+  const local = inOneFile(sym)
   // A parameter is seen from outside only where a call names it: `f(count: 1)`.
   const home = sym.kind === 'param' ? sym.decl.file : sym.kind === 'local' ? file.path : null
   const fn = sym.kind === 'param' ? sym.decl : sym.local?.param ? file.decls.find(d => d.params.some(p => p.s === sym.local.s)) : null
@@ -136,6 +136,9 @@ export function references(ws, file, sym) {
   }
   return { sure, unsure }
 }
+
+/** Whether a symbol is known only where it is declared. A parameter is not: calls may name it. */
+export const inOneFile = sym => sym?.kind === 'local' && !sym.local.param
 
 /** Whether an unplaced name could still be the symbol, judging by what stands around it. `fn` is whose parameter it is. */
 function plausible(p, i, sym, fn) {

@@ -1,6 +1,7 @@
 // Which files make up one program, found the way the compiler finds them. Names, references and renames stay inside it.
 import fs from 'node:fs'
 import path from 'node:path'
+import { Indexer } from './indexer.mjs'
 import { skillDir } from './native.mjs'
 import { parse } from './syntax.mjs'
 import { list, sources, Workspace } from './workspace.mjs'
@@ -22,6 +23,12 @@ export function readText(p) {
   } catch {
     return null
   }
+}
+
+/** A promise to resolve from outside. */
+function later() {
+  let resolve
+  return Object.assign(new Promise(r => (resolve = r)), { resolve })
 }
 
 const manifest = text => (text === null ? null : parse(text).manifest)
@@ -86,8 +93,18 @@ export class Checkout extends Workspace {
   code = new Map()
   /** The toolchain its root asks for. */
   toolchain = ''
-  /** Resolves when everything has been read. */
-  done = null
+  /** What the editor has open. */
+  opened = new Set()
+  /** @type {'loading' | 'complete'} */
+  state = 'loading'
+  /** Files to read, the last one first, or null until we know them. `far` of them are in other packages than what is open. */
+  todo = null
+  far = 0
+  total = 0
+  /** Resolves when the packages of the open files have been read, */
+  nearby = later()
+  /** and when everything has. */
+  done = later()
 
   /** @param {{root: string, kind: string, log: Function, surveyed: (c: Checkout) => void}} o */
   constructor({ root, kind, log, surveyed }) {
@@ -99,32 +116,82 @@ export class Checkout extends Workspace {
     return this.saved
   }
 
-  /** Reads the program, once. */
-  load() {
-    return (this.done ??= this.#read())
+  get busy() {
+    return this.state === 'loading'
   }
 
-  /** Reads what a changed manifest brings, and forgets what it takes away. */
-  again() {
-    this.done = this.done && this.#read()
-    return this.done
+  get progress() {
+    const n = x => x.toLocaleString('en')
+    return this.todo ? `${n(this.total - this.todo.length)} of ${n(this.total)} files` : 'looking for files'
   }
 
-  async #read() {
-    const turn = (this.turn = {})
+  /** Reads everything at once. */
+  async load() {
+    while (this.busy) await this.step(Infinity)
+  }
+
+  /** Goes on reading for some milliseconds. */
+  async step(ms) {
+    const end = performance.now() + ms
+    if (!this.todo) await this.#start()
+    while (this.todo?.length) {
+      const p = this.todo.pop()
+      if (!this.files.has(p)) await this.read(p)
+      if (this.todo && this.todo.length <= this.far) this.nearby.resolve()
+      if (performance.now() > end) break
+    }
+    if (this.todo && !this.todo.length) this.finish()
+  }
+
+  async #start() {
     const paths = await this.#survey()
-    if (this.turn !== turn) return this.done
+    if (!paths) return
     this.surveyed(this)
     for (const [p, f] of this.files) if (!f.open && !paths.has(p)) this.remove(p)
-    for (const p of [...paths].slice(0, MAX_FILES)) {
-      if (!this.files.has(p)) await this.read(p)
-      if (this.turn !== turn) return this.done
-    }
+    this.total = paths.size
+    this.todo = [...paths].slice(0, MAX_FILES)
+    this.#sort()
   }
 
-  /** Finds the packages and their files. */
+  finish() {
+    this.state = 'complete'
+    this.todo = null
+    this.nearby.resolve()
+    this.done.resolve()
+  }
+
+  /** A manifest changed: reads what that brings, and forgets what it takes away. */
+  again() {
+    this.turn = {}
+    this.todo = null
+    if (this.busy) return
+    this.state = 'loading'
+    this.nearby = later()
+    this.done = later()
+  }
+
+  /** The editor opened a file. */
+  open(p) {
+    this.opened.add(p)
+    if (!this.todo) return
+    this.nearby.resolve()
+    this.nearby = later()
+    this.#sort()
+  }
+
+  /** Puts what is near the open files where it is read first. */
+  #sort() {
+    const dirs = new Set([...this.opened].map(p => path.dirname(p)))
+    const packages = new Set([...this.opened].map(p => this.packageOf(p)))
+    const near = p => (dirs.has(path.dirname(p)) ? 2 : packages.has(this.packageOf(p)) ? 1 : 0)
+    const ranks = new Map(this.todo.map(p => [p, near(p)]))
+    this.todo.sort((a, b) => ranks.get(a) - ranks.get(b))
+    this.far = this.todo.filter(p => !ranks.get(p)).length
+  }
+
+  /** Finds the packages and their files. Null when a manifest changed meanwhile. */
   async #survey() {
-    const { root, kind } = this
+    const { root, kind, turn } = this
     if (kind === 'loose') return new Set(this.files.keys())
     const top = path.join(root, `${kind}.blood`)
     const { members, toolchain } = manifest(readText(top)) ?? { members: [], toolchain: '' }
@@ -143,6 +210,7 @@ export class Checkout extends Workspace {
       code.set(dir, path.resolve(dir, own.src))
       for (const p of await sources(code.get(dir), foreign)) paths.add(p)
     }
+    if (this.turn !== turn) return null
     Object.assign(this, { saved, code, toolchain })
     return paths
   }
@@ -170,10 +238,16 @@ export class Checkouts {
   /** The folders of the window. */
   folders = new Set()
 
-  /** @param {{bin: string, log: Function, surveyed: (c: Checkout) => void}} o `surveyed` hears of a program whose manifests were read. */
-  constructor({ bin, log = () => {}, surveyed = () => {} }) {
+  /**
+   * @param {object} o
+   * @param {string} o.bin
+   * @param {(c: Checkout) => void} o.surveyed hears of a program whose manifests were read
+   * @param {(c: Checkout) => void} o.finished and of one that was read whole
+   */
+  constructor({ bin, log = () => {}, surveyed = () => {}, finished }) {
     this.bin = bin
     this.log = log
+    this.indexer = new Indexer({ log, finished })
     this.surveyed = c => {
       const dir = this.#skillsFor(c.toolchain)
       if (dir) c.loadLibrary(dir)
@@ -230,22 +304,20 @@ export class Checkouts {
     return [...this.folders].some(f => within(f, c.root) || within(c.root, f))
   }
 
-  /** Reads the program a folder belongs to, then those below it. */
-  async addRoot(dir) {
-    this.folders.add(dir)
-    for (const c of await this.#search(dir)) await c.load()
+  /** The editor shows a file. */
+  opened(p, text) {
+    const c = this.of(p)
+    c.set(p, text, true)
+    c.open(p)
+    this.indexer.add(c)
   }
 
-  removeRoot(dir) {
-    this.folders.delete(dir)
-    for (const [key, c] of this.#all) if (!this.#near(c) && ![...c.files.values()].some(f => f.open)) this.#all.delete(key)
-  }
-
-  async #search(folder) {
-    const out = new Set()
+  /** Reads the program a folder belongs to, then those below it. Resolves when it knows which those are. */
+  async addRoot(folder) {
+    this.folders.add(folder)
     const add = dir => {
       const inside = path.join(dir, 'package.blood')
-      if (this.rootOf(inside).kind !== 'loose') out.add(this.of(inside))
+      if (this.rootOf(inside).kind !== 'loose') this.indexer.add(this.of(inside))
     }
     add(folder)
     let level = [folder]
@@ -253,33 +325,44 @@ export class Checkouts {
     for (let depth = 0; depth <= DEEP; depth++) {
       const next = []
       for (const dir of level) {
-        if (seen++ === MANY) return out
+        if (seen++ === MANY) return
         const entries = await list(dir)
         if (entries.some(e => e.isFile() && isManifest(e.name))) add(dir)
         for (const e of entries) if (e.isDirectory() && !SKIP.has(e.name)) next.push(path.join(dir, e.name))
       }
       level = next
     }
-    return out
   }
 
-  /** Manifests came, changed or went: the programs around them are put together anew, and open files follow at once. */
-  async changed(paths) {
+  removeRoot(dir) {
+    this.folders.delete(dir)
+    for (const [key, c] of this.#all) if (!c.opened.size && !this.#near(c)) this.#forget(key)
+  }
+
+  #forget(key) {
+    this.indexer.drop(this.#all.get(key))
+    this.#all.delete(key)
+  }
+
+  /** Manifests came, changed or went: the programs around them are put together anew, and open files follow. */
+  changed(paths) {
     const dirs = paths.map(p => path.dirname(p))
     for (const p of paths) this.#texts.delete(p)
     for (const dir of this.#roots.keys()) if (dirs.some(d => within(dir, d))) this.#roots.delete(dir)
-    const near = [...this.#all].filter(([, c]) => dirs.some(d => within(c.root, d) || within(d, c.root)))
-    const open = []
-    for (const [key, c] of near) {
-      for (const f of [...c.files.values()]) if (f.open && this.#key(f.path) !== key) open.push(f), c.remove(f.path)
-      const now = c.kind === 'loose' ? key : path.join(c.root, 'package.blood')
-      if (this.#key(now) !== key) this.#all.delete(key)
-      else c.kind = this.rootOf(now).kind
+    const moved = []
+    for (const [key, c] of [...this.#all]) {
+      if (!dirs.some(d => within(c.root, d) || within(d, c.root))) continue
+      for (const p of c.opened) if (this.#key(p) !== key) moved.push(c.files.get(p)), c.opened.delete(p), c.remove(p)
+      const inside = c.kind === 'loose' ? key : path.join(c.root, 'package.blood')
+      if (this.#key(inside) !== key) this.#forget(key)
+      else {
+        c.kind = this.rootOf(inside).kind
+        c.again()
+        this.indexer.add(c)
+      }
     }
-    for (const f of open) this.of(f.path).put(f.path, f)
-    const again = near.filter(([key, c]) => this.#all.get(key) === c).map(([, c]) => c.again())
-    await Promise.all([...again, ...open.map(f => this.of(f.path).load())])
-    for (const f of this.folders) if (dirs.some(d => within(d, f))) await this.addRoot(f)
+    for (const f of moved) this.opened(f.path, f.text)
+    for (const f of this.folders) if (dirs.some(d => within(d, f))) this.addRoot(f).catch(e => this.log(e.stack))
   }
 
   /** A file on disk came, changed or went. */
@@ -295,7 +378,8 @@ export class Checkouts {
     const file = c?.files.get(p)
     if (!file) return
     file.open = false
-    if (c.kind === 'loose') this.#all.delete(p)
+    c.opened.delete(p)
+    if (c.kind === 'loose') this.#forget(p)
     else if (c.holds(p)) await c.read(p)
     else c.remove(p)
   }

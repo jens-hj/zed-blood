@@ -23,6 +23,7 @@ const SERVER: &[(&str, &str)] = &[
     ("format.mjs", include_str!("../server/format.mjs")),
     ("hints.mjs", include_str!("../server/hints.mjs")),
     ("infer.mjs", include_str!("../server/infer.mjs")),
+    ("indexer.mjs", include_str!("../server/indexer.mjs")),
     ("lexer.mjs", include_str!("../server/lexer.mjs")),
     ("library.mjs", include_str!("../server/library.mjs")),
     ("lint.mjs", include_str!("../server/lint.mjs")),

@@ -2,7 +2,7 @@
 import { skip, skipAngles } from './lexer.mjs'
 import { Infer } from './infer.mjs'
 import { known, parseType, show } from './syntax.mjs'
-import { enclosing, enums, literalAt, Point, visible, wanted } from './resolve.mjs'
+import { enclosing, literalAt, Point, visible, wanted } from './resolve.mjs'
 import { missingOps, spelled } from './complete.mjs'
 import { typeText } from './render.mjs'
 import { indentAt } from './text.mjs'
@@ -365,7 +365,7 @@ export function fillArms(ws, file, infer, m, names) {
     j = ts[body]?.t === ',' ? body + 1 : body
   }
   const named = names?.map(n => n.replace(/^.*\./, '').replace(/\W.*$/, ''))
-  const owner = infer.typeDecl(src.type, cx) ?? (named ? enums(ws).find(e => named.every(n => e.variants.some(v => v.name === n))) : null)
+  const owner = infer.typeDecl(src.type, cx) ?? (named ? ws.tables().enums.find(e => named.every(n => e.variants.some(v => v.name === n))) : null)
   if (!owner?.variants.length) return null
   const missing = owner.variants.filter(v => (named ? named.includes(v.name) : !seen.has(v.name)))
   if (!missing.length) return null

@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { code, lex } from './lexer.mjs'
 import { parse, show } from './syntax.mjs'
+import { Tables } from './tables.mjs'
 
 const SKIP = new Set(['node_modules', 'target', 'dist', 'build', 'zig-out'])
 const MAX_FILES = 8000
@@ -21,7 +22,8 @@ export class Workspace {
     /** @type {Map<string, ReturnType<typeof parse> & {path: string, open: boolean}>} */
     this.files = new Map()
     this.library = []
-    this.index = null
+    this.index = new Tables((t, from) => this.head(t, from), (name, d) => this.resolveFrom(name, d))
+    this.packages = null
   }
 
   async load(roots) {
@@ -64,8 +66,33 @@ export class Workspace {
     const parsed = this.parsed(p, text)
     for (const d of parsed.decls) d.file = p
     const derived = parsed.decls.flatMap(d => (d.kind === 'struct' && d.derives.includes('sql.Table') ? tableFunctions(d) : []))
-    this.files.set(p, Object.assign(parsed, { path: p, open, derived }))
-    this.index = null
+    this.put(p, Object.assign(parsed, { path: p, open, derived }))
+  }
+
+  /** Puts a parsed file in the place of what was there, or nothing. */
+  put(p, file) {
+    const old = this.files.get(p)
+    if (old) {
+      this.index.unlink(old.derived)
+      this.index.unlink(old.decls)
+    }
+    if (file) {
+      this.files.set(p, file)
+      this.index.link(file.decls)
+      this.index.link(file.derived)
+    } else this.files.delete(p)
+    if (old?.manifest || file?.manifest) this.packages = null
+  }
+
+  /** What `look` sees with other texts in some files, which then get their own back. */
+  imagine(texts, look) {
+    const old = [...texts.keys()].map(p => [p, this.files.get(p)])
+    try {
+      for (const [p, text] of texts) this.set(p, text, true)
+      return look()
+    } finally {
+      for (const [p, file] of old) this.put(p, file)
+    }
   }
 
   /** One file nobody foresaw must not cost the others their index: it keeps the declarations it had. */
@@ -86,7 +113,7 @@ export class Workspace {
   }
 
   remove(p) {
-    if (this.files.delete(p)) this.index = null
+    if (this.files.has(p)) this.put(p, null)
   }
 
   /** Loads `std.sig`, and from `pkg.sig` only the packages this workspace depends on. */
@@ -113,8 +140,9 @@ export class Workspace {
     const deps = [...this.dependencies()]
     add('std.sig', () => true)
     if (deps.length) add('pkg.sig', l => deps.some(d => l.includes(` ${d}.`) || l.includes(`${d}.`) && l.startsWith('impl')))
+    this.index.unlink(this.library)
     this.library = lib
-    this.index = null
+    this.index.link(lib)
   }
 
   /** Names in every manifest's `Dep { name: "..." }`. */
@@ -127,48 +155,8 @@ export class Workspace {
     return out
   }
 
-  /** Lazily built lookups over the files and the library. */
+  /** Lookups over the files and the library. */
   tables() {
-    if (this.index) return this.index
-    const byQ = new Map()
-    const byOwner = new Map()
-    const children = new Map()
-    const byShort = new Map()
-    const impls = []
-    const at = (map, k) => map.get(k) ?? (map.set(k, []), map.get(k))
-    const all = [this.library, ...[...this.files.values()].flatMap(f => [f.derived, f.decls])]
-    for (const decls of all) {
-      for (const d of decls) {
-        if (d.kind === 'impl') {
-          impls.push(d)
-          continue
-        }
-        if (d.kind === 'test' || d.kind === 'prop' || d.parent?.kind === 'impl') continue
-        const old = byQ.get(d.q)
-        if (!old || old.std) byQ.set(d.q, d)
-        at(byOwner, d.owner).push(d)
-        at(byShort, d.short).push(d)
-        let q = d.q
-        for (let dot = q.lastIndexOf('.'); ; dot = q.lastIndexOf('.')) {
-          const parent = dot < 0 ? '' : q.slice(0, dot)
-          const kids = children.get(parent) ?? (children.set(parent, new Map()), children.get(parent))
-          const seg = q.slice(dot + 1)
-          if (kids.has(seg)) {
-            if (q === d.q) kids.set(seg, d)
-            break
-          }
-          kids.set(seg, q === d.q ? d : null)
-          if (dot < 0) break
-          q = parent
-        }
-      }
-    }
-    const implsOf = new Map()
-    this.index = { byQ, byOwner, children, byShort, implsOf }
-    for (const d of impls) {
-      const head = this.head(d.target, d)
-      if (head) at(implsOf, head).push(d)
-    }
     return this.index
   }
 
@@ -201,10 +189,9 @@ export class Workspace {
 
   /** The directory of the package a file belongs to, or '' for a file on its own. */
   packageOf(p) {
-    const t = this.tables()
-    t.packages ??= new Set([...this.files.values()].filter(f => f.manifest && f.ts[0].t === 'Package').map(f => path.dirname(f.path)))
+    this.packages ??= new Set([...this.files.values()].filter(f => f.manifest && f.ts[0].t === 'Package').map(f => path.dirname(f.path)))
     for (let dir = path.dirname(p); ; dir = path.dirname(dir)) {
-      if (t.packages.has(dir)) return dir
+      if (this.packages.has(dir)) return dir
       if (dir === path.dirname(dir)) return ''
     }
   }

@@ -216,29 +216,31 @@ export function parse(text) {
   const decls = []
   const manifest = ts[0]?.t === 'Package' || ts[0]?.t === 'Workspace'
   if (!manifest) items(text, ts, 0, ts.length, '', null, decls, docs)
-  fullNames(decls)
+  const types = new Set(decls.filter(d => TYPES.has(d.kind) && !d.parent).map(d => inside(d.ns, d.name)))
+  for (const d of decls) if (!d.q) fullName(d, q => types.has(q))
   return { text, all, ts, decls, manifest }
 }
 
-const TYPES = new Set(['struct', 'enum', 'type', 'trait', 'service'])
+export const TYPES = new Set(['struct', 'enum', 'type', 'trait', 'service'])
 
 /**
- * `fn Line.total` belongs to this namespace's `Line`. A dotted name that starts with a small letter is a full path,
- * unless the namespace has a type of that name: `fn std.text.trim` inside `namespace std`. The type may stand below.
+ * Sets the full name of a declaration. `fn Line.total` belongs to this namespace's `Line`. A dotted name that starts
+ * with a small letter is a full path, as `fn std.text.trim` inside `namespace std`, unless the namespace has a type of
+ * that name. The type may stand in another file: `host` remembers whose it would be.
+ * @param {(q: string) => boolean} isType
  */
-function fullNames(decls) {
-  const types = new Set(decls.filter(d => TYPES.has(d.kind) && !d.parent).map(d => `${d.ns}.${d.name}`))
-  const name = d => {
-    if (d.q) return
-    if (d.parent) name(d.parent)
-    const first = d.name.split('.')[0]
-    const full = !d.parent && first !== d.name && !/^[A-Z]/.test(first) && !types.has(`${d.ns}.${first}`)
-    const scope = d.parent ? d.parent.q : full ? '' : d.ns
-    d.q = (scope ? `${scope}.${d.name}` : d.name).replaceAll('r#', '')
-    d.owner = d.q.slice(0, -d.short.replace('r#', '').length - 1)
-  }
-  decls.forEach(name)
+export function fullName(d, isType) {
+  const { parent } = d
+  if (parent?.kind !== 'impl' && parent) fullName(parent, isType)
+  const first = d.name.split('.')[0]
+  const path = !parent && first !== d.name && !/^[A-Z]/.test(first)
+  d.host = parent ? parent.host : path ? inside(d.ns, first) : ''
+  const scope = parent ? parent.q : path && !isType(d.host) ? '' : d.ns
+  d.q = inside(scope, d.name)
+  d.owner = d.q.slice(0, -d.short.replace('r#', '').length - 1)
 }
+
+const inside = (scope, name) => (scope ? `${scope}.${name}` : name).replaceAll('r#', '')
 
 function items(text, ts, i, end, ns, parent, decls, docs, depth = 0) {
   if (depth > MAX_DEPTH) return

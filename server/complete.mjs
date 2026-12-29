@@ -1,11 +1,11 @@
 import { KEYWORDS, RESERVED, skip } from './lexer.mjs'
-import { argIndex, callAt, enclosing, enums, expected, literalAt, namespacesOf, Point, subjectOf, visible } from './resolve.mjs'
+import { argIndex, callAt, enclosing, expected, literalAt, namespacesOf, Point, subjectOf, visible } from './resolve.mjs'
 import { block, paramText, signature, typeText } from './render.mjs'
+import { TYPES } from './syntax.mjs'
 import { PRELUDE } from './workspace.mjs'
 
 const KIND = { fn: 3, method: 2, field: 5, local: 6, namespace: 9, struct: 22, enum: 13, trait: 8, service: 8, layer: 7, bundle: 9, const: 21, type: 7, variant: 20, keyword: 14, attribute: 10, tparam: 25 }
 const PRIMITIVES = 'bool str u8 u16 u32 u64 i8 i16 i32 i64 f32 f64 buf'.split(' ')
-const TYPES = new Set(['struct', 'enum', 'type', 'trait', 'service'])
 const ITEMS = 'fn pub priv struct enum const type trait impl service layer bundle test prop namespace linear extern'.split(' ')
 const STATEMENTS = 'let if match for while loop return break continue fail try provide defer errdefer assert move mut true false scope fork'.split(' ')
 const ATTRIBUTES = {
@@ -310,13 +310,13 @@ function implicit(p, dot, list) {
   const pattern = b >= 0 && infer.ts[b].t === '{' && !!subjectOf(infer, b, cx)
   const d = infer.typeDecl(expected(infer, dot, cx), cx)
   if (d?.kind === 'enum') return variants(d, list, '', '0', pattern)
-  for (const e of enums(ws)) if (visible(ws, e, cx)) variants(e, list, '', '5', pattern)
+  for (const e of ws.tables().enums) if (visible(ws, e, cx)) variants(e, list, '', '5', pattern)
 }
 
 function clause(p, header, list) {
   const { ws, cx } = p
   const want = header === 'needs' ? ['service', 'bundle'] : header === 'provide' ? ['layer', 'bundle'] : null
-  const errors = header === 'fails' ? failures(ws) : null
+  const errors = header === 'fails' ? ws.tables().failures : null
   for (const d of ws.tables().byQ.values()) {
     if (want ? !want.includes(d.kind) : !(errors.has(d.q) || (list.word && !d.std && (d.kind === 'struct' || d.kind === 'enum')))) continue
     if (!visible(ws, d, cx)) continue
@@ -324,19 +324,6 @@ function clause(p, header, list) {
     list.add({ label: name, kind: KIND[d.kind], sort: d.std ? '3' : errors?.has(d.q) ? '0' : '1', desc: d.kind, q: d.q, doc: d.std ? undefined : docOf(d) })
   }
   if (!want) list.add({ label: 'NotFound', kind: KIND.struct, sort: '2', q: 'std.NotFound' })
-}
-
-/** Types that some function already fails with. */
-function failures(ws) {
-  const t = ws.tables()
-  if (!t.failures) {
-    t.failures = new Set()
-    for (const d of t.byQ.values()) for (const e of d.fails ?? []) {
-      const r = ws.resolveFrom(e, d)
-      if (r) t.failures.add(r.q)
-    }
-  }
-  return t.failures
 }
 
 /** The shortest path that means `d` inside `ns`, where a local hides whatever starts with its name. */

@@ -258,7 +258,7 @@ export function variantOwner(infer, i, name, cx) {
   const d = has(infer.typeDecl(want, cx)) ?? has(infer.typeDecl(cx.decl?.ret, cx))
   if (d) return d
   let only = null
-  for (const e of enums(infer.ws)) {
+  for (const e of infer.ws.tables().enums) {
     if (!has(e)) continue
     if (only) return null
     only = e
@@ -279,13 +279,6 @@ export function visible(ws, x, from, use = 'name', owner = x) {
   if (use === 'read') return true
   // `priv fn Line.secret` and `priv layer Db.Fake` never leave their file, and no path leads to any private item.
   return owner.ns === from.ns && (use === 'write' || (use === 'name' && !x.name.includes('.')))
-}
-
-/** Every enum of the workspace, then the prelude's. */
-export function enums(ws) {
-  const t = ws.tables()
-  t.enums ??= [...t.byQ.values()].filter(d => d.kind === 'enum' && (!d.std || d.q === 'std.Option' || d.q === 'std.Result' || d.q === 'std.Ordering'))
-  return t.enums
 }
 
 /** Every namespace `path` can name inside `ns`: `ui` in `app` is both `app.ui` and the package `ui`. */

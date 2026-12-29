@@ -136,20 +136,21 @@ fn pin(manifest: &str) -> Result<Option<Version>> {
     Ok(Some(version))
 }
 
-fn executable() -> &'static str {
-    if zed::current_platform().0 == Os::Windows {
-        "blood.exe"
-    } else {
-        "blood"
+/// Where the program and the standard library are in the archive for a system.
+fn layout(os: Os) -> (&'static str, &'static str) {
+    match os {
+        Os::Windows => ("bin/blood.exe", "share/blood/std-store"),
+        _ => ("blood", "std-store"),
     }
 }
 
-fn is_complete(dir: &str) -> bool {
-    Path::new(dir).join(executable()).is_file() && Path::new(dir).join("std-store").is_dir()
+fn is_complete(dir: &str, os: Os) -> bool {
+    let (program, library) = layout(os);
+    Path::new(dir).join(program).is_file() && Path::new(dir).join(library).is_dir()
 }
 
 /// Toolchains downloaded earlier, newest last.
-fn cached() -> Vec<(Version, String)> {
+fn cached(os: Os) -> Vec<(Version, String)> {
     let mut found: Vec<_> = fs::read_dir(".")
         .into_iter()
         .flatten()
@@ -158,7 +159,7 @@ fn cached() -> Vec<(Version, String)> {
             let dir = entry.file_name().into_string().ok()?;
             Some((Version::parse(dir.strip_prefix("blood-")?)?, dir))
         })
-        .filter(|(_, dir)| is_complete(dir))
+        .filter(|(_, dir)| is_complete(dir, os))
         .collect();
     found.sort();
     found
@@ -172,7 +173,8 @@ fn stale(cached: &[(Version, String)], keep: &str) -> Vec<String> {
 
 fn download(id: &LanguageServerId, pin: Option<Version>) -> Result<String> {
     zed::set_language_server_installation_status(id, &Status::CheckingForUpdate);
-    let result = fetch(id, pin).or_else(|error| match (pin, cached().pop()) {
+    let (os, architecture) = zed::current_platform();
+    let result = fetch(id, pin, os, architecture).or_else(|error| match (pin, cached(os).pop()) {
         // Offline: an older download still works, unless the project asks for another version.
         (None, Some((_, dir))) => Ok(dir),
         _ => Err(error),
@@ -180,7 +182,7 @@ fn download(id: &LanguageServerId, pin: Option<Version>) -> Result<String> {
     match result {
         Ok(dir) => {
             zed::set_language_server_installation_status(id, &Status::None);
-            work_path(&format!("{dir}/{}", executable()))
+            work_path(&format!("{dir}/{}", layout(os).0))
         }
         Err(error) => {
             zed::set_language_server_installation_status(id, &Status::Failed(error.clone()));
@@ -189,8 +191,13 @@ fn download(id: &LanguageServerId, pin: Option<Version>) -> Result<String> {
     }
 }
 
-fn fetch(id: &LanguageServerId, pin: Option<Version>) -> Result<String> {
-    if let Some(dir) = pin.map(Version::dir).filter(|dir| is_complete(dir)) {
+fn fetch(
+    id: &LanguageServerId,
+    pin: Option<Version>,
+    os: Os,
+    architecture: Architecture,
+) -> Result<String> {
+    if let Some(dir) = pin.map(Version::dir).filter(|dir| is_complete(dir, os)) {
         return Ok(dir);
     }
     let release = match pin {
@@ -205,7 +212,7 @@ fn fetch(id: &LanguageServerId, pin: Option<Version>) -> Result<String> {
     };
     let version = Version::parse(&release.version)
         .ok_or_else(|| format!("`{}` is not a version number", release.version))?;
-    let (platform, kind) = match zed::current_platform() {
+    let (platform, kind) = match (os, architecture) {
         (Os::Linux, Architecture::X8664) => ("linux-x86_64.tar.gz", DownloadedFileType::GzipTar),
         (Os::Linux, Architecture::Aarch64) => ("linux-arm64.tar.gz", DownloadedFileType::GzipTar),
         (Os::Mac, Architecture::Aarch64) => ("macos-arm64.tar.gz", DownloadedFileType::GzipTar),
@@ -218,7 +225,7 @@ fn fetch(id: &LanguageServerId, pin: Option<Version>) -> Result<String> {
         }
     };
     let dir = version.dir();
-    if is_complete(&dir) {
+    if is_complete(&dir, os) {
         return Ok(dir);
     }
     let name = format!("blood-{version}-{platform}");
@@ -230,21 +237,17 @@ fn fetch(id: &LanguageServerId, pin: Option<Version>) -> Result<String> {
     zed::set_language_server_installation_status(id, &Status::Downloading);
     zed::download_file(&asset.download_url, &dir, kind)
         .map_err(|e| format!("downloading {name}: {e}"))?;
-    if !is_complete(&dir) {
+    if !is_complete(&dir, os) {
         fs::remove_dir_all(&dir).ok();
         return Err(format!("{name} does not hold a complete toolchain"));
     }
-    if kind_is_unix() {
-        zed::make_file_executable(&format!("{dir}/{}", executable()))?;
+    if os != Os::Windows {
+        zed::make_file_executable(&format!("{dir}/{}", layout(os).0))?;
     }
-    for old in stale(&cached(), &dir) {
+    for old in stale(&cached(os), &dir) {
         fs::remove_dir_all(old).ok();
     }
     Ok(dir)
-}
-
-fn kind_is_unix() -> bool {
-    zed::current_platform().0 != Os::Windows
 }
 
 #[cfg(test)]
@@ -297,6 +300,28 @@ mod tests {
         ] {
             let error = pinned(text).unwrap_err();
             assert!(error.contains(&format!("\"{text}\"` is not a version number")));
+        }
+    }
+
+    #[test]
+    fn knows_a_complete_toolchain_of_each_system() {
+        let dir = std::env::temp_dir().join(format!("zed-blood-toolchain-{}", std::process::id()));
+        for (os, files) in [
+            (Os::Linux, ["blood", "std-store/sysroot.k2"]),
+            (Os::Mac, ["blood", "std-store/sysroot.k2"]),
+            (
+                Os::Windows,
+                ["bin/blood.exe", "share/blood/std-store/sysroot.k2"],
+            ),
+        ] {
+            for file in files {
+                assert!(!is_complete(dir.to_str().unwrap(), os), "{os:?} {file}");
+                let file = dir.join(file);
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, "").unwrap();
+            }
+            assert!(is_complete(dir.to_str().unwrap(), os), "{os:?}");
+            fs::remove_dir_all(&dir).unwrap();
         }
     }
 

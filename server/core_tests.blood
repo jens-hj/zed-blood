@@ -144,6 +144,8 @@ test "formats what is asked for" {
         assert b.reply(none) == ["result':[]}"]
         let tabs = b.ask("textDocument/formatting", "{$DOC,'options':{'tabSize':8,'insertSpaces':false}}")
         assert b.reply(tabs)[0].contains("'newText':'\\ta()\\n'")
+        let wide = b.ask("textDocument/formatting", "{$DOC,'options':{'tabSize':1000000000,'insertSpaces':true}}")
+        assert b.reply(wide)[0].len() < 2000
         b.notify("workspace/didChangeConfiguration", "{'settings':{'blood':{'format':false}}}")
         let off = b.ask("textDocument/formatting", "{$DOC,'options':{}}")
         assert b.reply(off) == ["result':null}"]

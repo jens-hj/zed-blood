@@ -10,6 +10,10 @@ namespace server
 const MEMORY: u64 = 1536
 /// How many threads read files.
 const READERS: u64 = 4
+/// How many seconds the loop may take to end once the editor is gone.
+const LAST_WORDS: i64 = 10
+/// How many seconds pass between two looks at our own memory.
+const LOOK: i64 = 2
 
 /// What was asked for on the command line and in the environment.
 priv struct Started {
@@ -50,7 +54,7 @@ priv fn read_arguments() -> Started needs { std.sys.Env, std.sys.Process, std.sy
     }
 }
 
-priv fn read_editor(events: std.sync.Channel<Event>) needs { std.sys.Stdio } {
+priv fn read_editor(events: std.sync.Channel<Event>) needs { std.sys.Stdio, std.sys.Clock, std.sys.Process } {
     let inbox = Inbox.new()
     let into = std.bytes.Bytes.new()
     loop {
@@ -61,6 +65,20 @@ priv fn read_editor(events: std.sync.Channel<Event>) needs { std.sys.Stdio } {
         while inbox.next() is .Some(message) { let _ = events.send(.Editor { message }) }
     }
     let _ = events.send(.Leave)
+    // The process has ended by then, unless the loop is caught in something. Nobody is left to stop it but us.
+    std.sys.Clock.sleep(std.time.seconds(LAST_WORDS))
+    std.sys.Process.exit(1)
+}
+
+/// Ends the process when it takes twice the memory it may have: something never ends, and would take the whole computer.
+priv fn guard_memory(memory: u64) needs { std.sys.Stdio, std.sys.Clock, std.sys.Process } {
+    let taken: u64 = 0
+    while taken / 2 <= memory {
+        std.sys.Clock.sleep(std.time.seconds(LOOK))
+        taken = std.perf.rss_bytes() ?? 0
+    }
+    std.sys.Stdio.eprintln("blood: the server took ${taken >> 20} MB of memory and ends itself")
+    std.sys.Process.exit(1)
 }
 
 /// The process ends soon after, so it does not matter how well this goes.
@@ -152,6 +170,7 @@ pub fn main() {
             let others: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
             others.push(fork { read_editor(events) })
             others.push(fork { await_signal(watchers, events) })
+            others.push(fork { guard_memory(memory) })
             for _ in 0..readers { others.push(fork { read_files(work, events) }) }
             for _ in 0..2 { others.push(fork { run_lookups(blood, lookups, events) }) }
             let core = Core.new(move setup)

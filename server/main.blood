@@ -6,8 +6,8 @@
 /// tell the loop.
 namespace server
 
-/// How much memory to fill with the files of large projects, in MB.
-const MEMORY: u64 = 1024
+/// How much memory we allow ourselves, in MB. The files of large projects fill most of it.
+const MEMORY: u64 = 1536
 /// How many threads read files.
 const READERS: u64 = 4
 
@@ -83,19 +83,29 @@ priv fn read_files(work: std.sync.Channel<Work>, events: std.sync.Channel<Event>
     }
 }
 
+/// The next event. What somebody may wait for goes before files that were `read`.
+priv fn next_event(events: std.sync.Channel<Event>, mut read: Vec<Event>, wait: u64) -> Event {
+    let came: Option<Event> = .None
+    while came is .None {
+        match events.recv_timeout(if read.is_empty() { wait } else { 0 }) {
+            .Ok(next) => if next is .Done { .. } { read.push(move next) } else { came = .Some(next) }
+            .Err(_) => break
+        }
+    }
+    came ?? (try read.remove(0)).ok() ?? .Tick
+}
+
 /// Runs the core until it leaves, and hands on what it wants done. Gives the exit code. `unwanted` holds the last lint run
 /// that is not wanted any more.
 priv fn run_loop(
     mut core: Core, memory: u64, events: std.sync.Channel<Event>, native: std.sync.Channel<ChildOrder>, lints: std.sync.Channel<LintCommand>,
     lookups: std.sync.Channel<Lookup>, work: std.sync.Channel<Work>, unwanted: std.sync.Atomic<u64>,
 ) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let read: Vec<Event> = []
     loop {
         let now = std.sys.Clock.now() / MS
         let wait = if core.next_at() is .Some(at) { (at - std.num.min(at, now)) * MS } else { 3600 * 1000 * MS }
-        let event: Event = match events.recv_timeout(wait) {
-            .Ok(next) => move next
-            .Err(_) => .Tick
-        }
+        let event = next_event(events, mut read, wait)
         if event is .Done { .. } { core.memory = (std.perf.rss_bytes() ?? 0) * 100 / memory }
         core.step(move event, std.sys.Clock.now() / MS)
         for job in move std.mem.take(mut core.jobs) {

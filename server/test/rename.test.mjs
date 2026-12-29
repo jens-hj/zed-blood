@@ -71,3 +71,28 @@ test('a manifest that starts the function follows', async () => {
   const files = { 'package.blood': 'Package {\n    name: "app"\n    entry: "app.root"\n}\n', 'main.blood': 'namespace app\nfn ro‸ot() {}\n' }
   assert.deepEqual(await renamed(files, 'start'), { 'package.blood': 'Package {\n    name: "app"\n    entry: "app.start"\n}\n', 'main.blood': 'namespace app\nfn start() {}\n' })
 })
+
+const CARRIED = `namespace rn
+trait Area { fn area(x: Self) -> u64; fn sides(x: Self) -> u64; }
+struct Sq { s: u64 }
+struct Dot {}
+impl Area for Sq { fn area(x: Sq) -> u64 { x.s } fn sides(x: Sq) -> u64 { 4 } }
+impl rn.Area for Dot { fn area(x: Dot) -> u64 { 0 } fn sides(x: Dot) -> u64 { 0 } }
+service Log { fn say(t: str); }
+layer Quiet: Log needs { std.sys.Stdio } { fn say(t: str) {} }
+fn f(s: Sq) -> u64 needs { Log } { Log.say("area"); s.area() + Sq.area(s) }
+`
+test('an operation keeps the name of those that carry it out, wherever the rename begins', async () => {
+  const want = CARRIED.replaceAll(/(fn |\.)area\b/g, '$1size')
+  for (const at of ['trait Area { fn ar', 'impl Area for Sq { fn ar', 'for Dot { fn ar', 's.ar']) {
+    assert.equal((await renamed(CARRIED.replace(at, `${at}‸`), 'size'))['main.blood'], want, at)
+  }
+  assert.equal((await renamed(CARRIED.replace('Log { fn sa', 'Log { fn sa‸'), 'tell'))['main.blood'], CARRIED.replaceAll(/(fn |\.)say\b/g, '$1tell'))
+  assert.match(await renamed(CARRIED.replace('for Dot { fn ar', 'for Dot { fn ar‸'), 'sides'), /already exists here/)
+})
+
+test('what the library or something unknown asks for keeps its name', async () => {
+  const text = trait => `namespace rn\nstruct Sq { s: u64 }\nimpl ${trait} for Sq { fn cl‸one(x: Sq) -> Sq { x } }\n`
+  assert.equal(await renamed(text('Clone'), 'copy'), '`clone` belongs to the standard library')
+  assert.equal(await renamed(text('far.Copies'), 'copy'), 'Cannot rename safely: `clone` belongs to `far.Copies`, which is not indexed')
+})

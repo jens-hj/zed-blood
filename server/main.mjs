@@ -17,7 +17,7 @@ import { Linter } from './lint.mjs'
 import * as nav from './navigate.mjs'
 import { Native, run, start } from './native.mjs'
 import { Progress } from './progress.mjs'
-import { symbolAt } from './resolve.mjs'
+import { shared, symbolAt } from './resolve.mjs'
 import { Connection } from './rpc.mjs'
 import { DEFAULTS, own, settingsFrom, sourcesOf } from './settings.mjs'
 import { applyChanges, lf, lineEdits, Lines } from './text.mjs'
@@ -566,7 +566,7 @@ const HANDLERS = {
     if (theirs) return theirs
     const here = await at(params)
     const sym = here && symbolAt(here.ws, here.file, here.offset)
-    const refusal = nav.renamable(sym)
+    const refusal = nav.renamable(here?.ws, sym)
     if (refusal) throw fail(refusal)
     return { range: lines(here.file).range(sym.s, sym.e), placeholder: sym.name }
   },
@@ -580,7 +580,7 @@ const HANDLERS = {
       here = await whole(params)
       sym = here && symbolAt(here.ws, here.file, here.offset)
     }
-    const refusal = nav.renamable(sym) || (!nav.inOneFile(sym) && unseen(here.ws, sym.name, params.newName))
+    const refusal = nav.renamable(here?.ws, sym) || (!nav.inOneFile(sym) && unseen(here.ws, sym.name, params.newName))
     if (refusal) throw fail(refusal)
     const limits = { signal, until: performance.now() + PATIENCE.search }
     const found = await settle(here.ws, sym, await nav.references(here.ws, here.file, sym, limits), signal)
@@ -720,6 +720,7 @@ async function usesOf(ws, file, sym, signal, until) {
 
 /** Splits same-named identifiers we could not place into uses and strangers, by asking the compiler where each is defined. */
 async function settle(ws, sym, found, signal) {
+  sym = shared(ws, sym)
   if (signal.aborted || !found.unsure.length || !native?.up || !native.capabilities.definitionProvider || found.unsure.length > 400) return found
   const targets = nav.definition(ws, { path: sym.local ? found.sure[0]?.path : '' }, sym)
   const rest = []

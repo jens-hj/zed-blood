@@ -439,6 +439,22 @@ export function canonical(ws, d) {
   return d
 }
 
+/** The operation of a trait or service that `d` carries out in an `impl` or a `layer`. */
+export function operation(ws, d) {
+  const block = d?.parent
+  for (const name of block?.kind === 'impl' ? [block.trait] : block?.kind === 'layer' ? block.services : []) {
+    const op = ws.tables().byQ.get(`${ws.resolveFrom(name, block)?.q}.${d.short}`)
+    if (op) return op
+  }
+  return null
+}
+
+/** The symbol that uses and renames are about: what carries out an operation goes by the operation's name. */
+export function shared(ws, sym) {
+  const decl = sym?.kind === 'decl' && operation(ws, sym.decl)
+  return decl ? { ...sym, decl } : sym
+}
+
 /** Equal keys mean the same thing. */
 export function keyOf(sym, file) {
   if (!sym) return ''

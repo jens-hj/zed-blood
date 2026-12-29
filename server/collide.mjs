@@ -1,7 +1,7 @@
 // Whether every name still means what it meant after a rename. The index is shown the edited files for a moment, and
 // each use of the old name and of the new one is looked up again.
 import { identifiers } from './lexer.mjs'
-import { keyOf, pointsAt, symbolOf } from './resolve.mjs'
+import { keyOf, pointsAt, shared, symbolOf } from './resolve.mjs'
 import { applyEdits } from './text.mjs'
 import { Turns } from './turns.mjs'
 
@@ -104,7 +104,7 @@ function keysAt(ws, path, starts) {
   const out = new Map()
   for (const p of pointsAt(ws, file, new Set(starts.map(s => s + 1)))) {
     const i = p.name()
-    out.set(p.offset - 1, p.inString ? 'text' : i < 0 ? '' : keyOf(symbolOf(p, i), file))
+    out.set(p.offset - 1, p.inString ? 'text' : i < 0 ? '' : keyOf(shared(ws, symbolOf(p, i)), file))
   }
   return out
 }

@@ -106,7 +106,7 @@ export function implementing(ws, d) {
 
 /**
  * @typedef {{path: string, s: number, e: number}} Site
- * @typedef {{sure: (Site & {sym: any, shorthand?: boolean})[], unsure: Site[], gaveUp?: boolean, changes?: number}} Uses `unsure` holds
+ * @typedef {{sure: (Site & {sym: any, shorthand?: boolean})[], unsure: (Site & {sym?: any})[], gaveUp?: boolean, changes?: number}} Uses `unsure` holds
  *   same-named identifiers our index cannot place; the caller may ask the compiler. `gaveUp`: there may be more.
  *   `changes`: the workspace's count of them when the search began.
  */
@@ -136,6 +136,9 @@ export async function references(ws, file, sym, limits) {
   }
   return found
 }
+
+/** What to show somebody: also the likely uses, which a rename is not made on. */
+export const shown = found => [...found.sure, ...found.unsure.filter(u => u.sym)]
 
 /** Every use of `sym` in the file it was found in, at once. @returns {Uses} */
 export function referencesIn(ws, file, sym) {
@@ -175,7 +178,7 @@ function* search(ws, file, sym, files, found) {
       const t = tokens.get(p.offset)
       const i = p.name()
       const s = i < 0 ? null : symbolOf(p, i)
-      if (s && keyOf(shared(ws, s), f) === key) sure.push({ path: f.path, s: t.s, e: t.e, sym: s })
+      if (s && keyOf(shared(ws, s), f) === key) (s.guess ? unsure : sure).push({ path: f.path, s: t.s, e: t.e, sym: s })
       else if (s && (s.kind === 'field' || s.kind === 'local') && s.local && s.field && keyOf({ ...s, kind: s.kind === 'field' ? 'local' : 'field' }, f) === key) {
         // `Line { id }`: one word, two meanings.
         sure.push({ path: f.path, s: t.s, e: t.e, sym: s, shorthand: true })

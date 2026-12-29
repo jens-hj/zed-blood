@@ -96,3 +96,16 @@ test('what the library or something unknown asks for keeps its name', async () =
   assert.equal(await renamed(text('Clone'), 'copy'), '`clone` belongs to the standard library')
   assert.equal(await renamed(text('far.Copies'), 'copy'), 'Cannot rename safely: `clone` belongs to `far.Copies`, which is not indexed')
 })
+
+const TWO = 'namespace rn\nenum Sig { Int, Term }\nenum Val { In‸t, Str { n: u64 } }\nfn open(s: Vec<Sig>, one: [Sig]) {}\nfn get(n: u64) -> Option<Val> { .None }\n'
+test('a variant in a list or in the pattern of a let is that of the type asked for', async () => {
+  const uses = 'fn f() {\n    open([.Term, .Int], one: [.Int])\n    let .Some(.Int) = get(1) else { return }\n    let v: Vec<Val> = [.Str { n: 1 }, .Int]\n}\n'
+  const want = `${TWO}${uses}`.replace('In‸t', 'Num').replace('.Some(.Int)', '.Some(.Num)').replace('}, .Int]', '}, .Num]')
+  assert.equal((await renamed(TWO + uses, 'Num'))['main.blood'], want)
+})
+test('a variant that only its name speaks for is not renamed on a guess', async () => {
+  const text = `${TWO.replace('Int, Term', 'Term')}fn f() { far(.Int) }\n`
+  assert.match(await renamed(text, 'Num'), /^Cannot rename safely: `Int` at main.blood:6 may or may not/)
+  const { ws, file, offset } = project(text)
+  assert.equal(nav.shown(nav.referencesIn(ws, file, symbolAt(ws, file, offset))).length, 2)
+})

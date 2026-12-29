@@ -5,7 +5,8 @@ import { parseType, show } from './syntax.mjs'
 
 /**
  * @typedef {{kind: 'local'|'decl'|'field'|'variant'|'namespace'|'param'|'builtin', name: string, s: number, e: number,
- *   local?: any, decl?: any, field?: any, variant?: any, owner?: any, type?: any, q?: string, token: any}} Symbol
+ *   local?: any, decl?: any, field?: any, variant?: any, owner?: any, type?: any, q?: string, token: any,
+ *   guess?: boolean}} Symbol `guess`: only the name speaks for it
  */
 
 /** A cursor in a file: the tokens around it (a string's `${...}` counts as code) and what is in scope. */
@@ -119,7 +120,7 @@ export function literalAt(infer, b, cx) {
   while (s > 1 && ts[s - 1].t === '.' && ts[s - 2].k === 'id' && !KEYWORDS.has(ts[s - 2].t) && ts[s - 1].s === ts[s - 2].e) s -= 2
   if (ts[s - 1]?.t === '.') {
     // `.Paid { at }`
-    const owner = variantOwner(infer, s - 1, ts[s].t, cx)
+    const { owner } = variantOwner(infer, s - 1, ts[s].t, cx)
     const variant = owner?.variants.find(v => v.name === ts[s].t)
     return variant ? { owner, variant, fields: variant.fields } : null
   }
@@ -213,6 +214,13 @@ export function expected(infer, i, cx) {
         return f ? infer.subst(f.type, infer.bindParams(owner, outer), owner) : null
       }
     }
+    if ((p.t === '[' || p.t === ',') && ts[b]?.t === '[') {
+      const before = ts[b - 1]
+      const index = before && !ts[b].nl && (before.k === 'id' ? !KEYWORDS.has(before.t) : before.k === 'str' || ')]}'.includes(before.t))
+      if (index) return null
+      const list = expected(infer, b, cx)
+      return list?.slice ?? list?.a?.[0] ?? null
+    }
     if (p.t === '|' || p.t === '{' || p.t === ',' || p.t === '}') {
       const subject = b >= 0 ? subjectOf(infer, b, cx) : null
       if (subject) return subject
@@ -222,6 +230,10 @@ export function expected(infer, i, cx) {
     }
   } else if (p.k === 'id') {
     if (p.t === 'is') return operand(i - 1)
+    if (p.t === 'let') {
+      const eq = infer.find(i, ts.length, '=')
+      return ts[eq]?.t === '=' ? infer.expr(eq + 1, ts.length, cx).type : null
+    }
     if (p.t === 'return') return cx.decl?.ret ?? null
   }
   const b = enclosing(ts, i)
@@ -267,19 +279,14 @@ function blockGives(infer, b, cx) {
   return { type: null }
 }
 
-/** The enum that `.name` at the dot token `i` belongs to. */
+/** The enum that `.name` at the dot token `i` belongs to, and whether that is a guess: no other has such a variant. */
 export function variantOwner(infer, i, name, cx) {
   const has = d => (d?.variants.some(v => v.name === name) ? d : null)
-  const want = expected(infer, i, cx)
-  const d = has(infer.typeDecl(want, cx)) ?? has(infer.typeDecl(cx.decl?.ret, cx))
-  if (d) return d
-  let only = null
-  for (const e of infer.ws.tables().enums) {
-    if (!has(e)) continue
-    if (only) return null
-    only = e
-  }
-  return only
+  const owner = has(infer.typeDecl(expected(infer, i, cx), cx)) ?? has(infer.typeDecl(cx.decl?.ret, cx))
+  if (owner) return { owner, guess: false }
+  const [only, other] = infer.ws.tables().enums.filter(has)
+  // `.Some` is Option's wherever it stands.
+  return other ? { owner: null, guess: false } : { owner: only ?? null, guess: !only?.std }
 }
 
 /**
@@ -344,9 +351,9 @@ export function symbolOf(point, i) {
   if (dot >= 0) {
     const start = infer.chainStart(i + 1)
     if (start >= dot) {
-      const owner = variantOwner(infer, dot, t.t, cx)
+      const { owner, guess } = variantOwner(infer, dot, t.t, cx)
       const variant = owner?.variants.find(v => v.name === t.t)
-      return variant ? { kind: 'variant', variant, owner, ...at } : null
+      return variant ? { kind: 'variant', variant, owner, guess, ...at } : null
     }
     const m = infer.member(start, i, cx)
     if (m?.variant) return { kind: 'variant', variant: m.variant, owner: m.decl, ...at }
@@ -388,9 +395,9 @@ export function symbolOf(point, i) {
   if (q) return { kind: 'namespace', q, ...at }
   // `Some(v)` in a pattern.
   if (/^[A-Z]/.test(t.t)) {
-    const owner = variantOwner(infer, i, t.t, cx)
+    const { owner, guess } = variantOwner(infer, i, t.t, cx)
     const variant = owner?.variants.find(v => v.name === t.t)
-    if (variant) return { kind: 'variant', variant, owner, ...at }
+    if (variant) return { kind: 'variant', variant, owner, guess, ...at }
   }
   return null
 

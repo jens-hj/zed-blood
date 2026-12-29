@@ -530,7 +530,7 @@ const HANDLERS = {
       const here = await at(params)
       const sym = here && symbolAt(here.ws, here.file, here.offset)
       if (!sym) return null
-      return nav.referencesIn(here.ws, here.file, sym).sure.map(r => ({ range: lines(here.file).range(r.s, r.e), kind: 1 }))
+      return nav.shown(nav.referencesIn(here.ws, here.file, sym)).map(r => ({ range: lines(here.file).range(r.s, r.e), kind: 1 }))
     })
   },
 
@@ -715,7 +715,7 @@ async function formatted(params, keep) {
 async function usesOf(ws, file, sym, signal, until) {
   const found = await nav.references(ws, file, sym, { signal, until })
   if (found.gaveUp && !signal.aborted) log(`stopped looking for uses of ${sym.name} after ${PATIENCE.search / 1000} s; there may be more`, 2)
-  return (await settle(ws, sym, found, signal)).sure
+  return nav.shown(await settle(ws, sym, found, signal))
 }
 
 /** Splits same-named identifiers we could not place into uses and strangers, by asking the compiler where each is defined. */

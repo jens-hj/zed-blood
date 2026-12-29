@@ -40,11 +40,12 @@ test('time grows with the text, not with its nesting', () => {
     generics: `fn f${nested('<T: ', '>')}() {}`, enums: nested('enum E { A(', ')}'), strings: nested('"'), attributes: nested('@a('),
   }
   for (const [name, source] of Object.entries(sources)) {
-    // The best of three: other work on the machine is not the parser's.
+    // Processor time, and the best of three: other work on the machine is not the parser's.
     const took = Math.min(...[1, 2, 3].map(() => {
-      const began = performance.now()
+      const began = process.cpuUsage()
       parse(source)
-      return performance.now() - began
+      const { user, system } = process.cpuUsage(began)
+      return (user + system) / 1000
     }))
     assert.ok(took < 100, `${name}: ${Math.round(took)} ms`)
   }

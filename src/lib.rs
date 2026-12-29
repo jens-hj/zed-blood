@@ -8,7 +8,8 @@ mod toolchain;
 use std::{env, fs, path::Path};
 use zed_extension_api::{
     self as zed, BuildTaskDefinition, BuildTaskDefinitionTemplatePayload, DebugRequest,
-    DebugScenario, LanguageServerId, Os, Result, TaskTemplate, Worktree, serde_json::Value,
+    DebugScenario, LanguageServerId, Os, Result, TaskTemplate, Worktree,
+    serde_json::{Value, json},
     settings::LspSettings,
 };
 
@@ -29,6 +30,7 @@ const SERVER: &[(&str, &str)] = &[
     ("render.mjs", include_str!("../server/render.mjs")),
     ("resolve.mjs", include_str!("../server/resolve.mjs")),
     ("rpc.mjs", include_str!("../server/rpc.mjs")),
+    ("settings.mjs", include_str!("../server/settings.mjs")),
     ("syntax.mjs", include_str!("../server/syntax.mjs")),
     ("text.mjs", include_str!("../server/text.mjs")),
     ("workspace.mjs", include_str!("../server/workspace.mjs")),
@@ -118,7 +120,14 @@ impl zed::Extension for Blood {
         worktree: &Worktree,
     ) -> Result<Option<Value>> {
         let settings = LspSettings::for_worktree(id.as_ref(), worktree)?;
-        Ok(settings.initialization_options.or(settings.settings))
+        if flag(settings.settings.as_ref(), "extras") == Some(false) {
+            return Ok(settings.initialization_options);
+        }
+        // Both, because the server replaces the latter when they change and keeps the former.
+        Ok(Some(json!({
+            "blood": settings.initialization_options,
+            "settings": settings.settings,
+        })))
     }
 
     fn language_server_workspace_configuration(

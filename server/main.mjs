@@ -17,6 +17,7 @@ import * as nav from './navigate.mjs'
 import { Native, run, skillDir, start } from './native.mjs'
 import { symbolAt } from './resolve.mjs'
 import { Connection } from './rpc.mjs'
+import { DEFAULTS, own, settingsFrom, sourcesOf } from './settings.mjs'
 import { applyChanges, lf, lineEdits, Lines } from './text.mjs'
 import { Workspace } from './workspace.mjs'
 
@@ -26,7 +27,9 @@ const bin = flag >= 0 ? argv[flag + 1] : (process.env.BLOOD ?? 'blood')
 const dashes = argv.indexOf('--')
 const nativeArgs = dashes >= 0 ? argv.slice(dashes + 1) : ['lsp']
 
-const settings = { lint: true, format: true, inlay_hints: { types: true, arguments: true } }
+let settings = DEFAULTS
+/** What `settings` is computed from: the user's `initialization_options`, and the latest `settings`. */
+const sources = { initial: undefined, latest: undefined }
 const ws = new Workspace({ log: m => log(m, 2) })
 /** Open documents: `{uri, version, text, sent, timer, fixed}`, keyed by path. */
 const docs = new Map()
@@ -120,13 +123,14 @@ async function initialize(params) {
   const folders = params.workspaceFolders?.map(f => pathOf(f.uri)) ?? []
   if (!folders.length && params.rootUri) folders.push(pathOf(params.rootUri))
   root = folders[0] ?? root
-  configure(params.initializationOptions)
+  const [initial, latest] = sourcesOf(params.initializationOptions)
+  configure({ initial, latest })
   native = new Native({
     bin, args: nativeArgs, cwd: fs.existsSync(root) ? root : process.cwd(),
     on: { message: (m, rpc) => guard('blood lsp', () => onNative(m, rpc)), ready: resync, down: onDown, log },
   })
   const [reply] = await Promise.all([
-    native.start({ ...params, capabilities: { ...client, general: { ...client.general, positionEncodings: ['utf-16'] } } }),
+    native.start({ ...params, initializationOptions: initial, capabilities: { ...client, general: { ...client.general, positionEncodings: ['utf-16'] } } }),
     index(folders),
   ])
   const theirs = reply?.capabilities ?? {}
@@ -175,12 +179,16 @@ function loadLibrary() {
   else log('no std.sig next to the toolchain; standard library completions are off', 2)
 }
 
-function configure(options) {
-  const o = options?.blood ?? options
-  if (!o || typeof o !== 'object') return
-  if (typeof o.lint === 'boolean') settings.lint = o.lint
-  if (typeof o.format === 'boolean') settings.format = o.format
-  if (typeof o.inlay_hints === 'object') Object.assign(settings.inlay_hints, o.inlay_hints)
+/** Computes the settings anew, so that one taken away leaves nothing behind, and acts on what changed. */
+function configure(changed) {
+  const old = settings
+  settings = settingsFrom(...Object.values(Object.assign(sources, changed)))
+  if (old.lint && !settings.lint) {
+    linter.clear()
+    diagnostics.clear('lint')
+  } else if (!old.lint && settings.lint) for (const p of docs.keys()) lint(p)
+  const hints = s => JSON.stringify(s.inlay_hints)
+  if (hints(old) !== hints(settings) && client.workspace?.inlayHint?.refreshSupport) editor.request('workspace/inlayHint/refresh')
 }
 
 function onDown(reason, retrying) {
@@ -255,12 +263,7 @@ function edited(params) {
 
 function note(method, params) {
   if (method === 'workspace/didChangeConfiguration') {
-    configure(params.settings)
-    if (!settings.lint) {
-      linter.clear()
-      diagnostics.clear('lint')
-    }
-    if (client.workspace?.inlayHint?.refreshSupport) editor.request('workspace/inlayHint/refresh')
+    configure({ latest: own(params.settings) })
   } else if (method === 'textDocument/didOpen') {
     const { uri, version, text } = params.textDocument
     const p = pathOf(uri)

@@ -73,9 +73,13 @@
   { "label": "blood test --failed", "command": "blood", "args": ["test", "--failed"], "cwd": "$ZED_WORKTREE_ROOT" },
   { "label": "blood check", "command": "blood", "args": ["check"], "cwd": "$ZED_WORKTREE_ROOT" },
   { "label": "blood lint", "command": "blood", "args": ["lint"], "cwd": "$ZED_WORKTREE_ROOT" },
+  { "label": "blood lint --dead", "command": "blood", "args": ["lint", "--dead"], "cwd": "$ZED_WORKTREE_ROOT" },
   { "label": "blood lint --fix $ZED_FILENAME", "command": "blood", "args": ["lint", "--fix", "$$ZED_FILENAME"], "cwd": "$ZED_DIRNAME" },
   { "label": "blood build", "command": "blood", "args": ["build", "--release"], "cwd": "$ZED_DIRNAME" },
   { "label": "blood show $ZED_SELECTED_TEXT (full name when several match)", "command": "blood", "args": ["show", "--docs", "$$ZED_SELECTED_TEXT"], "cwd": "$ZED_DIRNAME" },
   { "label": "blood show --callers $ZED_SELECTED_TEXT (full name when several match)", "command": "blood", "args": ["show", "--callers", "$$ZED_SELECTED_TEXT"], "cwd": "$ZED_DIRNAME" },
+  { "label": "blood pkg update", "command": "blood", "args": ["pkg", "update"], "cwd": "$ZED_DIRNAME" },
+  { "label": "blood pkg lock", "command": "blood", "args": ["pkg", "lock"], "cwd": "$ZED_DIRNAME" },
+  { "label": "blood toolchain list", "command": "blood", "args": ["toolchain", "list"], "cwd": "$ZED_WORKTREE_ROOT" },
   { "label": "blood guide", "command": "blood", "args": ["guide"], "cwd": "$ZED_WORKTREE_ROOT" }
 ]

@@ -137,7 +137,7 @@ priv fn members_of(root: str, members: [str]) -> Set<str> needs { std.sys.Fs } {
     let out: Set<str> = Set.new()
     for line in members {
         let MemberPath { base, stars } = read_member(line)
-        let top = std.path.normalize(std.path.join(root, base))
+        let top = path_in(root, base)
         if !is_under(top, root) { continue }
         if stars == 0 {
             let _ = out.insert(top)
@@ -223,7 +223,7 @@ pub fn survey(root: Root) -> Survey needs { std.sys.Fs } {
         let own = parse(move text).manifest ?? Manifest { kind: .Package }
         let _ = out.paths.insert(path)
         if loaded.contains(dir) {
-            let code = std.path.normalize(std.path.join(dir, own.src))
+            let code = path_in(dir, own.src)
             add_sources(code, mut out.paths)
             out.code.insert(dir.clone(), code)
         }
@@ -261,7 +261,7 @@ pub fn programs_below(folder: str) -> Vec<str> needs { std.sys.Fs } {
 /// its toolchains.
 pub fn skill_dir(blood: str, home: str, pinned: str) -> Option<str> needs { std.sys.Fs } {
     let real = std.sys.Fs.resolve(blood) catch { std.sys.IoError { .. } => "$blood" }
-    let place = dir_of(real)
+    let place = dir_of(with_slashes(real))
     let dirs: Vec<str> = []
     if !pinned.is_empty() { dirs.push(std.path.join(dir_of(place), if pinned.starts_with("v") { "$pinned" } else { "v$pinned" })) }
     dirs.append_move([place, dir_of(place), std.path.join(home, "default")])

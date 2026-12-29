@@ -256,7 +256,7 @@ pub fn locate(findings: [RawFinding], path: str, root: str, saved: str) -> Vec<F
     let decls: Option<Vec<Decl>> = .None
     let out: Vec<Finding> = []
     for f in findings {
-        if f.span is .Some((file, _, _)) && std.path.normalize(std.path.join(root, with_slashes(file))) != path { continue }
+        if f.span is .Some((file, _, _)) && path_in(root, file) != path { continue }
         let place: Option<(Span, bool)> = .None
         if f.span is .None || f.whole {
             let all = decls ?? parse(text.clone()).decls

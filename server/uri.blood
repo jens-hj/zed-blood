@@ -33,6 +33,12 @@ pub fn uri_of(path: str) -> str {
 /// A path as the system or the toolchain writes it, with slashes.
 pub fn with_slashes(path: str) -> str { if is_windows() { path.replace("\\", "/") } else { "$path" } }
 
+/// A path as seen from a directory. `std.path` alone takes `C:/code` for a relative one.
+pub fn path_in(dir: str, path: str) -> str {
+    let own = with_slashes(path)
+    std.path.normalize(if std.path.is_abs_in(std.path.host_flavor(), own) { own } else { std.path.join(dir, own) })
+}
+
 pub fn is_windows() -> bool { std.path.host_flavor() is .Windows }
 
 /// Whether a byte stands for itself in the path of a URL.

@@ -145,3 +145,10 @@ test "paths and URIs stand for each other" {
     }
     for odd in ["untitled:1", "file://host/x", "file:///a%2Fb"] { assert server.path_of(odd) == odd }
 }
+
+test "a path that is whole stays what it is" {
+    assert server.path_in("/p", "src/../a.blood") == "/p/a.blood"
+    assert server.path_in("/p", "/q/a.blood") == "/q/a.blood"
+    let drive = server.path_in("C:/p", "C:\\p\\a.blood")
+    assert drive == if server.is_windows() { "C:/p/a.blood" } else { "C:/p/C:\\p\\a.blood" }
+}

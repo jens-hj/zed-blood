@@ -5,12 +5,13 @@
   (#set! injection.language "comment"))
 
 ; sql"SELECT ..." and sql"""..."""
+; SQL also gets the values: `customer =  AND` with nothing in the gap would throw off all that follows.
 (tagged_string
   tag: (primary (path . (path_segment (identifier) @_tag) .))
   content: (_ [
     (string_content) @injection.content
-    (interpolation_name)
-    (interpolation_expression)
+    (interpolation_name (identifier) @injection.content)
+    (interpolation_expression (_) @injection.content)
     (escape_sequence)
     (string_dollar)
     (string_dollar_raw)

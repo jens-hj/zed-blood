@@ -113,6 +113,28 @@ fn code_inside_a_string_is_marked_as_code() {
     }
 }
 
+/// SQL has no place for a gap where a value goes, HTML does.
+#[test]
+fn sql_is_shown_the_values_of_a_query() {
+    for (string, last) in [
+        ("sql\"a = $name\"", "name"),
+        ("sql\"a = ${o.id}\"", "o.id"),
+        ("sql\"\"\"a = $name\"\"\"", "name"),
+        ("sql\"a = $5\"", "5"),
+        ("html\"<b>$name\"", "<b>"),
+    ] {
+        let source = format!("namespace a\nfn f() {{ {string} }}\n");
+        let Some(all) = matches("injections.scm", &source) else {
+            return;
+        };
+        let shown: Vec<_> = all
+            .iter()
+            .filter_map(|m| m.text("injection.content"))
+            .collect();
+        assert_eq!(shown, [last], "{string}");
+    }
+}
+
 #[test]
 fn the_outline_shows_a_namespace_as_one_name() {
     let Some(items) = matches("outline.scm", "namespace shop.tools\n\npub fn main() {}\n") else {

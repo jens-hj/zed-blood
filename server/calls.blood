@@ -1,0 +1,58 @@
+/// Call hierarchy: who calls a function, and what it calls. Every mention of a function in a body counts, called or
+/// handed on (`list.map(parse)`), in both directions, so that the two agree.
+namespace server
+
+/// Whether it holds code, and so can call.
+priv fn DeclKind.can_call(kind: DeclKind) -> bool { kind is .Fn | .Test | .Prop | .Const }
+
+/// The function named here, else the function, test or constant around it.
+pub fn call_at(ws: Workspace, file: u64, at: u64) -> Option<DeclId> {
+    let .Some(c) = ws.open_code(file) else { return .None }
+    if c.symbol_at(at) is .Some(sym) && sym.kind is .Decl && sym.decl is .Some(id) && ws.decl(id).kind is .Fn { return .Some(id) }
+    if ws.decl_around(file, at) is .Some(id) && ws.decl(id).kind.can_call() { .Some(id) } else { .None }
+}
+
+/// The callers of a declaration, of which a finished search holds the uses.
+pub fn incoming_calls(ws: Workspace, id: DeclId, search: Search) -> Vec<Call> {
+    // Calls go to the operation of a trait or service, and from there to those that carry it out.
+    let operation = ws.operation(id)
+    let uses = [f for f in search.sure]
+    uses.append_copy(search.likely)
+    uses.sort_by { a, b => if a.place.file == b.place.file { a.place.s.cmp(b.place.s) } else { a.place.file.cmp(b.place.file) } }
+    let out: Vec<Call> = []
+    for f in uses {
+        if operation is .Some(_) && f.decl != .Some(id) { continue }
+        let .Some(by) = ws.decl_around(f.place.file, f.place.s) else { continue }
+        if ws.decl(by).kind.can_call() && f.place.s != ws.decl(by).name_span.s { add_call(mut out, by, Span { s: f.place.s, e: f.place.e }) }
+    }
+    if operation is .Some(op) && ws.decl(op).body is .None && !ws.is_library(op) { add_call(mut out, op, ws.decl(op).name_span) }
+    out
+}
+
+/// What a declaration calls, with the places in it that say so.
+pub fn outgoing_calls(ws: Workspace, id: DeclId) -> Vec<Call> {
+    let out: Vec<Call> = []
+    if ws.is_library(id) { return out }
+    let d = ws.decl(id)
+    ws.with_code(id.file) { c =>
+        let stops: Vec<u64> = []
+        for list in [c.tokens, c.holes] {
+            for t in list { if t.kind is .Name && t.s >= d.name_span.e && t.e <= d.span.e { stops.push(t.s + 1) } }
+        }
+        stops.sort()
+        c.each_symbol(stops) { at, spot, _, sym =>
+            if sym is .Some(s) && s.kind is .Decl && s.decl is .Some(callee) && ws.decl(callee).kind is .Fn {
+                let here = spot.code(c)
+                if here.name_at(spot.i, at) is .Some(i) { add_call(mut out, callee, Span { s: here.ts[i].s, e: here.ts[i].e }) }
+            }
+        }
+    }
+    if d.kind is .Fn && d.body is .None {
+        for x in implementing(ws, id) { add_call(mut out, x, d.name_span) }
+    }
+    out
+}
+
+priv fn add_call(mut out: Vec<Call>, id: DeclId, at: Span) {
+    if out.find_index({ x => x.id == id }) is .Some(i) { out[i].at.push(at) } else { out.push(Call { id, at: [at] }) }
+}

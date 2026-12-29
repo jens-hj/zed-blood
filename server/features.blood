@@ -11,31 +11,7 @@ pub fn signature_help(ws: Workspace, file: u64, at: u64) -> Option<Signature> {
     .None
 }
 
-pub fn inlay_hints(ws: Workspace, file: u64, from: u64, to: u64, want: HintKinds) -> Vec<Hint> {
-    let _ = (ws.changes, file, from, to, want.types)
-    []
-}
-
 pub fn code_actions(ws: Workspace, file: u64, s: u64, e: u64, problems: [Problem]) -> Vec<Action> {
     let _ = (ws.changes, file, s, e, problems.len())
-    []
-}
-
-// Call hierarchy
-
-/// The function named here, else the function, test or constant around it.
-pub fn call_at(ws: Workspace, file: u64, at: u64) -> Option<DeclId> {
-    let _ = (ws.changes, file, at)
-    .None
-}
-
-/// The callers of a declaration, of which a finished search holds the uses.
-pub fn incoming_calls(ws: Workspace, id: DeclId, search: Search) -> Vec<Call> {
-    let _ = (ws.changes, id, search.name.len())
-    []
-}
-
-pub fn outgoing_calls(ws: Workspace, id: DeclId) -> Vec<Call> {
-    let _ = (ws.changes, id)
     []
 }

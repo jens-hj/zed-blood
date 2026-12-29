@@ -374,6 +374,55 @@ priv fn renames(list: [str], skill: str, step: u64) needs { std.sys.Fs, std.sys.
     std.sys.Stdio.eprintln("renames ${(std.sys.Clock.now() - started) / 1_000_000} ms, longest step ${slowest / 1000} us")
 }
 
+priv fn show_calls(mut out: std.bytes.Bytes, what: str, ws: server.Workspace, calls: [server.Call]) {
+    for c in calls {
+        out.push_str("  $what ${at(ws, c.id)}")
+        for x in c.at { out.push_str(" ${x.s}-${x.e}") }
+        out.push_str("\n")
+    }
+}
+
+/// The hints of every file, and the calls to and from every `step`th declaration.
+priv fn hints(list: [str], skill: str, step: u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let ws = load(list, skill)
+    let started = std.sys.Clock.now()
+    let out = std.bytes.Bytes.new()
+    let nth: u64 = 0
+    let slowest: u64 = 0
+    for slot in 0..ws.files.len() {
+        if ws.files[slot].library || ws.files[slot].manifest is .Some(_) { continue }
+        ws.prepare(slot)
+        out.push_str("=${ws.files[slot].path}\n")
+        let from = std.sys.Clock.now()
+        for h in server.inlay_hints(ws, slot, 0, ws.files[slot].text.len(), server.HintKinds { types: true, arguments: true }) {
+            out.push_str("${h.at} ${h.label} ${h.argument} ${h.insert ?? "-"} ${h.tooltip ?? "-"}\n")
+        }
+        slowest = std.num.max(slowest, std.sys.Clock.now() - from)
+        // A part of the file: what is outside does not count.
+        let third: u64 = ws.files[slot].text.len() / 3
+        out.push_str("part ${server.inlay_hints(ws, slot, third, 2 * third, server.HintKinds { types: true, arguments: true }).len()}\n")
+        for i in 0..ws.files[slot].written {
+            nth += 1
+            if nth % step != 0 { continue }
+            let id = server.DeclId { file: slot, index: i }
+            let d = ws.decl(id)
+            out.push_str("${d.full} ${d.span.s}\n")
+            for o in [d.name_span.s + 1, d.span.e - 1] {
+                out.push_str("  at")
+                if server.call_at(ws, slot, o) is .Some(x) { out.push_str(" ${at(ws, x)}") }
+                out.push_str("\n")
+            }
+            show_calls(mut out, "out", ws, server.outgoing_calls(ws, id))
+            if !(d.kind is .Fn) { continue }
+            let search = server.Search.of(ws, slot, id)
+            while search.step(ws) {}
+            show_calls(mut out, "in", ws, server.incoming_calls(ws, id, search))
+        }
+    }
+    std.sys.Stdio.write_out(out)?
+    std.sys.Stdio.eprintln("hints ${(std.sys.Clock.now() - started) / 1_000_000} ms, slowest file ${slowest / 1000} us")
+}
+
 /// Reads files as one program, with the library it needs.
 priv fn load(list: [str], skill: str) -> server.Workspace needs { std.sys.Fs } {
     let ws = server.Workspace.new()
@@ -394,6 +443,7 @@ pub fn main() fails { std.sys.IoError } {
         if args[0] == "answers" { return answers(list.lines(), args[2], std.num.parse_u64(args[3]) ?? 1)? }
         if args[0] == "uses" { return uses(list.lines(), args[2], std.num.parse_u64(args[3]) ?? 1)? }
         if args[0] == "renames" { return renames(list.lines(), args[2], std.num.parse_u64(args[3]) ?? 1)? }
+        if args[0] == "hints" { return hints(list.lines(), args[2], std.num.parse_u64(args[3]) ?? 1)? }
         if args[0] == "scopes" { return scopes(list.lines(), args[2])? }
         if args[0] == "index" { return index(list.lines(), args[2])? }
         let out = std.bytes.Bytes.new()

@@ -71,15 +71,17 @@ pub fn Code.is_path(c: Code, from: u64, to: u64) -> bool {
 }
 
 /// The innermost item of the file that holds an offset.
-pub fn Code.decl_at(c: Code, at: u64) -> Option<DeclId> {
+pub fn Code.decl_at(c: Code, at: u64) -> Option<DeclId> { c.ws.decl_around(c.file, at) }
+
+pub fn Workspace.decl_around(ws: Workspace, file: u64, at: u64) -> Option<DeclId> {
     let best: Option<u64> = .None
-    let decls = c.ws.files[c.file].own()
+    let decls = ws.files[file].own()
     for i in 0..decls.len() {
         if decls[i].span.s <= at && at <= decls[i].span.e {
             if !(best is .Some(b) && decls[i].span.s < decls[b].span.s) { best = .Some(i) }
         }
     }
-    if best is .Some(index) { .Some(DeclId { file: c.file, index }) } else { .None }
+    if best is .Some(index) { .Some(DeclId { file, index }) } else { .None }
 }
 
 /// The first token that ends after an offset.

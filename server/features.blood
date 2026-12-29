@@ -1,7 +1,0 @@
-/// What the message loop asks. Not yet written: each of these moves to a file of its own.
-namespace server
-
-pub fn code_actions(ws: Workspace, file: u64, s: u64, e: u64, problems: [Problem]) -> Vec<Action> {
-    let _ = (ws.changes, file, s, e, problems.len())
-    []
-}

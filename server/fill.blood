@@ -1,0 +1,236 @@
+/// Filling in what a literal, a `match` or a block still lacks.
+namespace server
+
+/// Entries for the fields that the literal at the brace `b` leaves out. Nothing when none is, or a `..` gives them.
+pub fn Code.missing_fields(c: Code, b: u64) -> Vec<Edit> {
+    let cx = c.context(c.ts[b].s)
+    let .Some(lit) = c.literal_at(b, mut cx) else { return [] }
+    let close = skip(c.ts, b, c.ts.len()) - 1
+    let j = b + 1
+    while j < close {
+        if c.word(j) is .Range { return [] }
+        j = step(c.ts, j, c.ts.len())
+    }
+    let used = c.names_in(b, c.ts.len())
+    let items: Vec<str> = []
+    for f in c.ws.decl(lit.owner).slots(lit.variant) {
+        if f.has_default || used.contains(f.name) { continue }
+        items.push(if cx.has(f.name) { f.name.clone() } else { "${f.name}: ${placeholder(c.ws, f.ty, c.ws.site_of(lit.owner))}" })
+    }
+    if items.is_empty() { return [] }
+    [c.append_entries(b, close, items, items.len() > 3)]
+}
+
+/// Adds entries at the end of the braces from `b` to `close`, in the style they are written in. With `long`, empty ones get
+/// a line for each.
+priv fn Code.append_entries(c: Code, b: u64, close: u64, items: [str], long: bool) -> Edit {
+    let empty = close == b + 1
+    let last = c.ts[close - 1]
+    let e = if empty { c.ts[close].s } else { last.e }
+    if !(c.is_first(close) || (empty && long)) {
+        let all = joined(items, ", ")
+        return Edit { s: last.e, e, text: if empty { " $all " } else if last.word is .Comma { " $all" } else { ", $all" } }
+    }
+    let outer = indent_at(c.text, c.ts[b].s).to_owned()
+    let inner: str = if !empty && c.is_first(b + 1) { indent_at(c.text, c.ts[b + 1].s).to_owned() } else { "$outer${indent_unit(c.text)}" }
+    let commas = false
+    for i in b..close - 1 { if c.word(i) is .Comma && c.is_first(i + 1) { commas = true } }
+    let comma: str = if !empty && !(last.word is .Comma) && commas { "," } else { "" }
+    let out = "$comma"
+    for x in items { out.push("\n$inner$x$comma") }
+    if empty { out.push("\n$outer") }
+    Edit { s: last.e, e, text: out }
+}
+
+/// A value of a type to begin with, or `()` when nothing comes to mind.
+priv fn placeholder(ws: Workspace, ty: Type, site: Site) -> str {
+    match ws.head(ty, site) {
+        "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" => return "0"
+        "f16" | "f32" | "f64" => return "0.0"
+        "bool" => return "false"
+        "str" => return "\"\""
+        "std.Vec" | "std.Map" | "std.Set" => return "[]"
+        "std.Option" => return ".None"
+        _ => {}
+    }
+    let .Some(id) = ws.named(ws.head(ty, site)) else { return "()" }
+    let d = ws.decl(id)
+    if d.kind is .Enum && d.variants.find_index({ v => v.fields.is_empty() }) is .Some(v) { return ".${d.variants[v].name}" }
+    if !(d.kind is .Struct) { return "()" }
+    if d.fields.any({ f => !f.has_default }) { "${ty.to_text()} { }" } else { "${ty.to_text()} {}" }
+}
+
+/// What to write, and whether that is likely to compile.
+pub struct Filling {
+    pub text: str
+    pub sure: bool
+}
+
+/// What to write behind an arm's `=>` when the `match`, `if` or `try` in tokens `i..end` has the type `ty` so far. `number` is
+/// what one of its arms gives, if that is a bare literal.
+pub fn Code.arm_value(c: Code, i: u64, end: u64, ty: Type, mut cx: Context, number: str) -> Filling {
+    let .Some(want) = c.wanted(i, end, mut cx, 0) else { return Filling { text: "{}", sure: true } }
+    let of = want
+    if ty.is_known() && !ty.is_unit() {
+        of = ty.clone()
+    } else if of.is_unknown() && !number.is_empty() {
+        of = Type.named(if number.contains(".") { "f64" } else { "u64" })
+    }
+    let text = placeholder(c.ws, of, cx.site())
+    if text == "()" { return Filling { text: "{}", sure: of.is_unit() } }
+    Filling { sure: !text.ends_with("{ }"), text }
+}
+
+/// The deepest block to look out of.
+const MANY_BLOCKS: u64 = 100
+
+/// What the expression in tokens `i..end` has to give: nothing when nobody reads it, else its type, which may be unknown.
+/// Unlike `expected` it knows which branch, arm or body the expression is the last thing of.
+priv fn Code.wanted(c: Code, i: u64, end: u64, mut cx: Context, depth: u64) -> Option<Type> {
+    let around = enclosing(c.ts, i)
+    let before = c.back(i, 1)
+    if before is .FatArrow { return c.outer(around, mut cx, depth) }
+    if i > 0 && !c.is_first(i) && !(before is .OpenBrace | .CloseBrace | .Semicolon) { return .Some(c.expected(i, mut cx)) }
+    let .Some(b) = around else { return .None }
+    if end + 1 != skip(c.ts, b, c.ts.len()) { return .None }
+    c.block_gives(b, mut cx, depth)
+}
+
+/// The same for the block at a brace, if there is one.
+priv fn Code.outer(c: Code, b: Option<u64>, mut cx: Context, depth: u64) -> Option<Type> {
+    if b is .Some(at) && depth < MANY_BLOCKS { c.block_gives(at, mut cx, depth + 1) } else { .Some(Type.unknown()) }
+}
+
+/// The same for the block that opens at `b`: a body gives what its function returns, a branch what the whole `if` or `match`
+/// gives.
+priv fn Code.block_gives(c: Code, b: u64, mut cx: Context, depth: u64) -> Option<Type> {
+    if cx.decl is .Some(id) && c.ws.decl(id).body is .Some(body) && body.s == b {
+        let d = c.ws.decl(id)
+        return if d.kind is .Fn && !d.ret.is_unknown() && !d.ret.is_unit() { .Some(d.ret.clone()) } else { .None }
+    }
+    // The keyword this brace belongs to: back over the head, past whole brackets.
+    let k = b
+    loop {
+        if k == 0 { return .Some(Type.unknown()) }
+        k -= 1
+        match c.word(k) {
+            .CloseParen | .CloseBracket | .CloseBrace => {
+                let .Some(open) = enclosing(c.ts, k) else { return .Some(Type.unknown()) }
+                k = open
+            }
+            .For | .While | .Loop => return .None
+            .FatArrow => return c.outer(enclosing(c.ts, k), mut cx, depth)
+            .Else | .Catch => return c.outer(if c.back(k, 1) is .CloseBrace { enclosing(c.ts, k - 1) } else { .None }, mut cx, depth)
+            .If | .Match | .Try => {
+                if c.back(k, 1) is .Else { return c.outer(if k >= 2 { enclosing(c.ts, k - 2) } else { .None }, mut cx, depth) }
+                if depth >= MANY_BLOCKS { return .Some(Type.unknown()) }
+                let end = c.expr(k, c.ts.len(), mut cx).next
+                return c.wanted(k, end, mut cx, depth + 1)
+            }
+            .OpenParen | .OpenBrace | .OpenBracket | .Semicolon => return .Some(Type.unknown())
+            _ => {}
+        }
+    }
+}
+
+/// Arms for a `match`, and whether what they give is likely to compile.
+pub struct Arms {
+    pub edits: Vec<Edit>
+    pub sure: bool
+}
+
+/// Arms for the variants that the `match` at token `m` leaves out, or for those that somebody has named.
+pub fn Code.missing_arms(c: Code, m: u64, names: Option<Vec<str>>) -> Option<Arms> {
+    if !(c.word(m) is .Match) { return .None }
+    let cx = c.context(c.ts[m].s)
+    let source = c.head_expr(m + 1, c.ts.len(), mut cx)
+    let open: Option<u64> = if c.word(source.next) is .OpenBrace { .Some(source.next) } else { c.find(source.next, c.ts.len(), .OpenBrace) }
+    let .Some(b) = open else { return .None }
+    let close = skip(c.ts, b, c.ts.len()) - 1
+    let seen: Set<str> = []
+    // How the variants are written: with a dot or a path in front.
+    let prefix = "."
+    let number = ""
+    let j = b + 1
+    while j < close {
+        // One arm: its pattern, then its body.
+        let start = j
+        let guarded = false
+        while j < close && !(c.word(j) is .FatArrow) {
+            if c.word(j) is .If { guarded = true }
+            j = step(c.ts, j, close)
+        }
+        let k = start
+        while k < j {
+            if c.is_name(k) && !(c.word(k + 1) is .Dot) {
+                let after_dot = c.back(k, 1) is .Dot
+                // A name for everything else: nothing is missing.
+                if names is .None && !guarded && !after_dot && !starts_upper(c.str(k)) { return .None }
+                if !guarded { let _ = seen.insert(c.str(k).to_owned()) }
+                if after_dot && k >= start + 2 && c.is_name(k - 2) { prefix = c.path(start, k) }
+            }
+            k = step(c.ts, k, j)
+        }
+        if j + 1 < close && c.ts[j + 1].kind is .Number { number = c.str(j + 1).to_owned() }
+        let body = if c.word(j + 1) is .OpenBrace { skip(c.ts, j + 1, close) } else { std.num.max(c.expr(j + 1, close, mut cx).next, j + 2) }
+        j = if c.word(body) is .Comma { body + 1 } else { body }
+    }
+    let named: Vec<str> = if names is .Some(list) { [variant_name(n) for n in list] } else { [] }
+    let owner = c.ws.type_decl(source.ty, cx.site())
+    if owner is .None && names is .Some(_) {
+        for id in c.ws.known_enums() {
+            if named.any({ n => variant_of(c.ws.decl(id), n) is .None }) { continue }
+            owner = .Some(id)
+            break
+        }
+    }
+    let .Some(id) = owner else { return .None }
+    let ty = c.expr(m, c.ts.len(), mut cx).ty
+    let value = c.arm_value(m, close + 1, ty, mut cx, number)
+    let arms: Vec<str> = []
+    for v in c.ws.decl(id).variants {
+        let missing = if names is .Some(_) { named.contains(v.name) } else { !seen.contains(v.name) }
+        if missing { arms.push("$prefix${v.name}${variant_binders(v)} => ${value.text}") }
+    }
+    if arms.is_empty() { return .None }
+    .Some(Arms { edits: [c.append_entries(b, close, arms, true)], sure: value.sure })
+}
+
+/// `Circle` of `app.Shape.Circle(_)`.
+priv fn variant_name(pattern: str) -> str {
+    let last = split_name(pattern).1
+    let e: u64 = 0
+    while e < last.len() && is_word_byte(last.byte(e)) { e += 1 }
+    last[..e].clone()
+}
+
+/// What a pattern binds of a variant: `(x, y)` or ` { width, height }`.
+priv fn variant_binders(v: Variant) -> str {
+    let names: Vec<str> = []
+    for n in 0..v.fields.len() {
+        let name = v.fields[n].name
+        names.push(if name.byte(0) >= '0' && name.byte(0) <= '9' { place_name(n) } else { name.clone() })
+    }
+    if names.is_empty() { return "" }
+    if v.positional || names.len() == 1 { "(${std.text.join(names, ", ")})" } else { " { ${std.text.join(names, ", ")} }" }
+}
+
+/// A name for the value at place `n`.
+pub fn place_name(n: u64) -> str { if n < 4 { "xyzw"[n..n + 1].clone() } else { "x$n" } }
+
+/// Bodies for the functions that the impl or layer `id` lacks.
+pub fn Code.missing_functions(c: Code, id: DeclId) -> (u64, Vec<Edit>) {
+    let d = c.ws.decl(id)
+    let ops = [m.op for m in missing_ops(c.ws, id) if c.ws.decl(m.op).body is .None]
+    if ops.is_empty() { return (0, []) }
+    let b = std.slice.partition_point(c.ts) { t => t.s < d.name_span.e }
+    while b < c.ts.len() && !(c.word(b) is .OpenBrace) { b += 1 }
+    if b >= c.ts.len() || c.ts[b].s >= d.span.e { return (0, []) }
+    let close = skip(c.ts, b, c.ts.len()) - 1
+    let outer = indent_at(c.text, d.span.s).to_owned()
+    let pad = "$outer${indent_unit(c.text)}"
+    let out = std.text.join(["\n$pad${block_signature(c.ws.decl(op))} {\n$pad}" for op in ops], "\n")
+    let empty = close == b + 1
+    if empty { out.push("\n$outer") }
+    (ops.len(), [Edit { s: c.ts[close - 1].e, e: if empty { c.ts[close].s } else { c.ts[close - 1].e }, text: out }])
+}

@@ -311,7 +311,7 @@ priv fn offer_clause(ws: Workspace, clause: Word, cx: Context, mut list: Offers)
         if fits && ws.can_use(id, cx, .Name) {
             let sort: str = if ws.is_library(id) { "3" } else if error { "0" } else { "1" }
             // A function may stand for what it fails with: no parentheses then.
-            let label = spelled(ws, id, cx, false)
+            let label = spelled(ws, id, cx.ns)
             if fits_word(list.word, label) {
                 list.add(Item { kind: kind.item_kind(), sort, description: kind.word(), full: ws.decl(id).full.clone(), doc: doc_of(ws, id), insert: label.clone(), label })
             }
@@ -320,15 +320,20 @@ priv fn offer_clause(ws: Workspace, clause: Word, cx: Context, mut list: Offers)
     if clause is .Fails { list.add(Item { label: "NotFound", kind: ITEM_STRUCT, sort: "2", insert: "NotFound", full: "std.NotFound" }) }
 }
 
-/// The shortest path that means a declaration in `cx`. With `hidden`, a local hides whatever starts with its name.
-pub fn spelled(ws: Workspace, id: DeclId, cx: Context, hidden: bool) -> str {
+/// The shortest path that means a declaration inside a namespace.
+pub fn spelled(ws: Workspace, id: DeclId, ns: str) -> str { shortest_path(ws, id, ns) { _ => false } }
+
+/// The same where a local hides whatever starts with its name.
+pub fn spelled_in(ws: Workspace, id: DeclId, cx: Context) -> str { shortest_path(ws, id, cx.ns) { name => cx.has(name) } }
+
+priv fn shortest_path(ws: Workspace, id: DeclId, ns: str, is_hidden: view str -> bool) -> str {
     let full = ws.decl(id).full.clone()
     let at = full.len()
     while at > 0 {
         at -= 1
         if full.byte(at) != '.' { continue }
         let path = full[at + 1..]
-        if !(hidden && cx.has(first_name(path))) && ws.resolve(path, cx.ns) == .Some(id) { return as_code(path) }
+        if !is_hidden(first_name(path)) && ws.resolve(path, ns) == .Some(id) { return as_code(path) }
     }
     as_code(full)
 }
@@ -395,7 +400,7 @@ priv fn offer_reachable(ws: Workspace, cx: Context, mut list: Offers, keep: Decl
             let library = ws.is_library(id)
             // Methods are found through a value; offer only what a bare path would call.
             if library && at > 0 && ws.named(d.owner) is .Some(_) { continue }
-            let label = spelled(ws, id, cx, true)
+            let label = spelled_in(ws, id, cx)
             if cx.has(first_name(label)) { continue }
             list.add_decl(ws, id, Offer { sort: if library { "8" } else { "7" }, label: .Some(label) })
         }

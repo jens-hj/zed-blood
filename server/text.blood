@@ -207,3 +207,13 @@ priv fn line_spans(text: str) -> Vec<Span> {
     }
     out
 }
+
+/// Texts with something between them.
+pub fn joined(texts: [str], between: str) -> str {
+    let out = ""
+    for i in 0..texts.len() {
+        if i > 0 { out.push(between) }
+        out.push(texts[i])
+    }
+    out
+}

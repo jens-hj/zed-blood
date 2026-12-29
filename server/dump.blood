@@ -489,6 +489,141 @@ priv fn completes(list: [str], skill: str, step: u64) needs { std.sys.Fs, std.sy
     std.sys.Stdio.eprintln("completes ${(std.sys.Clock.now() - started) / 1_000_000} ms, slowest ${slowest / 1000} us")
 }
 
+/// A made-up problem, in a file that is edited first.
+@derive(std.Json)
+struct Case {
+    path: str
+    edited: bool
+    es: u64
+    ee: u64
+    et: str
+    s: u64
+    e: u64
+    code: str
+    message: str
+    fixable: bool
+}
+
+priv fn actions(list: [str], skill: str, cases: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let ws = load(list, skill)
+    let out = std.bytes.Bytes.new()
+    let slowest: u64 = 0
+    let spent: u64 = 0
+    for line in (std.sys.Fs.read_text(cases) ?? "").lines() {
+        let c = try { std.json.decode<Case>(line)? } catch { std.json.Bad { .. } => continue }
+        let slot = ws.files.find_index({ f => f.path == c.path }) ?? 0
+        let text = ws.files[slot].text.clone()
+        if c.edited {
+            ws.set(c.path, "${text[..c.es]}${c.et}${text[c.ee..]}", true, .None)
+            ws.settle()
+        }
+        ws.prepare(slot)
+        let from = std.sys.Clock.now()
+        let found = server.code_actions(ws, slot, c.s, c.s, [server.Problem { code: c.code.clone(), message: c.message.clone(), s: c.s, e: c.e, fixable: c.fixable }])
+        let took = std.sys.Clock.now() - from
+        spent += took
+        slowest = std.num.max(slowest, took)
+        out.push_str("@\n")
+        for a in found {
+            let edits = std.text.join(["${x.s}-${x.e} ${std.json.encode(x.text)}" for x in a.edits], " ")
+            out.push_str("${a.kind}|${a.preferred}|${a.lint_fix}|${a.problem is .Some(_)}|${std.json.encode(a.title)}|$edits\n")
+        }
+        if c.edited {
+            ws.set(c.path, text, true, .None)
+            ws.settle()
+        }
+    }
+    std.sys.Stdio.write_out(out)?
+    std.sys.Stdio.eprintln("actions ${spent / 1_000_000} ms, slowest ${slowest / 1000} us")
+}
+
+/// Numbers that look random and are the same each time.
+@derive(Copy)
+struct Dice { state: u64 }
+
+fn Dice.below(mut d: Dice, n: u64) -> u64 {
+    d.state = d.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    if n == 0 { 0 } else { (d.state >> 33) % n }
+}
+
+fn whole(text: str, at: u64) -> u64 {
+    let i = std.num.min(at, text.len())
+    while !text.is_char_boundary(i) { i -= 1 }
+    i
+}
+
+const SCRAPS: [str; 40] = ["{", "}", "(", ")", "[", "]", "<", ">", "\"", "$" , "'", "=>", "::", "..", ".", ",", " match ", " if ", " fn ", " let ", " impl ", "=", "é", "\\", "`", "r#", "/*", "\u{0}", "/// ", "|", "r\"", "\"\"\"", " catch ", " try { ", "@", ";", "\n", " for x in ", " is .", " else "]
+
+/// A text with something wrong in it, and where.
+fn damage(text: str, mut dice: Dice) -> (str, u64) {
+    let at = whole(text, dice.below(text.len() + 1))
+    let to = whole(text, at + dice.below(60))
+    match dice.below(7) {
+        0 => ("${text[..at]}${text[to..]}", at)
+        1 => (text[..at].clone(), at)
+        2 => (text[at..].clone(), 0)
+        3 => ("${text[..to]}${text[at..]}", to)
+        4 => {
+            let far = whole(text, dice.below(text.len() + 1))
+            if far < to { ("${text[..at]}${text[to..]}", at) } else { ("${text[..at]}${text[to..far]}${text[at..to]}${text[far..]}", at) }
+        }
+        _ => ("${text[..at]}${SCRAPS[dice.below(40)]}${text[at..]}", at)
+    }
+}
+
+const CODES: [(str, str); 14] = [("unhandled_failure", "`a.b` raises `a.C`, which is not handled here"), ("unhandled_failure", "`a.C` is not handled"), ("service_wiring", "needs `std.sys.Fs`, which"), ("missing_struct_field", "x"), ("non_exhaustive_match", "no arm matches `Some`, `None`; x"), ("unbound_name", "NAME is not bound; did you mean std.text.len?"), ("unknown_field", "no `NAME` field, did you mean `x`"), ("dot_call", "no method `.NAME` on"), ("convention_mismatch", "write `mut` at the call"), ("old_syntax", "`let mut` was removed"), ("syntax_error", "no `as` cast operator; use `.to_u64()`"), ("syntax_error", "a path uses dots"), ("type_mismatch", "convert it with `.to_u64()`"), ("cannot_mutate_immutable_borrow", "x")]
+
+/// Asks everything about files that are damaged at random. A trap ends the program: the last case it names is to blame.
+priv fn survive(list: [str], skill: str, seed: u64, count: u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let ws = load(list, skill)
+    let kinds = server.HintKinds { types: true, arguments: true }
+    let answers: u64 = 0
+    let slowest: u64 = 0
+    for n in seed..seed + count {
+        let dice = Dice { state: n * 7919 }
+        let slot = dice.below(list.len())
+        let path = ws.files[slot].path.clone()
+        let text = ws.files[slot].text.clone()
+        let (hurt, at) = damage(text, mut dice)
+        for _ in 0..dice.below(3) {
+            let (more, there) = damage(hurt, mut dice)
+            hurt = more
+            at = there
+        }
+        std.sys.Stdio.eprintln("case $n $path $at")
+        let began = std.sys.Clock.now()
+        ws.set(path, hurt.clone(), true, .None)
+        ws.settle()
+        ws.prepare(slot)
+        answers += server.document_symbols(ws, slot).len() + server.folds(ws, slot).len()
+        answers += server.inlay_hints(ws, slot, whole(hurt, at - std.num.min(at, 2000)), whole(hurt, at + 2000), kinds).len()
+        for k in 0..6u64 {
+            let p = whole(hurt, if k == 0 { at } else if k == 5 { dice.below(hurt.len() + 1) } else { at + dice.below(80) - std.num.min(at, 40) })
+            if server.hover(ws, slot, p) is .Some(_) { answers += 1 }
+            answers += server.definition(ws, slot, p).len() + server.type_definition(ws, slot, p).len() + server.implementations(ws, slot, p).len() + server.highlights(ws, slot, p).len()
+            answers += server.complete(ws, slot, p, true).items.len()
+            if server.signature_help(ws, slot, p) is .Some(_) { answers += 1 }
+            if server.call_at(ws, slot, p) is .Some(id) { answers += server.outgoing_calls(ws, id).len() }
+            let e = whole(hurt, p + dice.below(30))
+            let problems = [server.Problem { code: c.0.clone(), message: c.1.replace("NAME", hurt[p..e]), s: p, e, fixable: true } for c in CODES]
+            answers += server.code_actions(ws, slot, p, e, problems).len()
+            if k == 1 && n % 4 == 0 && server.renamable(ws, slot, p) is .Ok(_) && server.Search.at(ws, slot, p) is .Some(found) {
+                let search = found
+                while search.step(ws) {}
+                answers += search.places(ws, true).len()
+                search.unsure = []
+                search.likely = []
+                let work = server.Renaming.new(ws, move search, "zz_new")
+                while work.step(mut ws) {}
+            }
+        }
+        slowest = std.num.max(slowest, std.sys.Clock.now() - began)
+        ws.set(path, text, true, .None)
+        ws.settle()
+    }
+    std.sys.Stdio.eprintln("survived $count from $seed: $answers answers, slowest case ${slowest / 1_000_000} ms")
+}
+
 /// Reads files as one program, with the library it needs.
 priv fn load(list: [str], skill: str) -> server.Workspace needs { std.sys.Fs } {
     let ws = server.Workspace.new()
@@ -511,6 +646,8 @@ pub fn main() fails { std.sys.IoError } {
         if args[0] == "renames" { return renames(list.lines(), args[2], std.num.parse_u64(args[3]) ?? 1)? }
         if args[0] == "hints" { return hints(list.lines(), args[2], std.num.parse_u64(args[3]) ?? 1)? }
         if args[0] == "completes" { return completes(list.lines(), args[2], std.num.parse_u64(args[3]) ?? 1)? }
+        if args[0] == "actions" { return actions(list.lines(), args[2], args[3])? }
+        if args[0] == "survive" { return survive(list.lines(), args[2], std.num.parse_u64(args[3]) ?? 1, std.num.parse_u64(args[4]) ?? 1) }
         if args[0] == "scopes" { return scopes(list.lines(), args[2])? }
         if args[0] == "index" { return index(list.lines(), args[2])? }
         let out = std.bytes.Bytes.new()

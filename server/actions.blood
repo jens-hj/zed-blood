@@ -1,0 +1,71 @@
+/// Quick fixes for the compiler's diagnostics, and a few edits offered wherever they apply.
+namespace server
+
+/// The actions found so far.
+pub struct Actions {
+    pub found: Vec<Action> = []
+    /// The problem that is being solved.
+    pub problem: Option<u64> = .None
+}
+
+/// Offers a fix for the problem at hand.
+pub fn Actions.fix(mut list: Actions, title: str, move edits: Vec<Edit>) { list.offer(title, move edits, true) }
+
+/// The same for one that is a matter of taste.
+pub fn Actions.suggest(mut list: Actions, title: str, move edits: Vec<Edit>) { list.offer(title, move edits, false) }
+
+pub fn Actions.offer(mut list: Actions, title: str, move edits: Vec<Edit>, preferred: bool) {
+    if edits.is_empty() || list.found.any({ a => a.title == title }) { return }
+    list.found.push(Action { title: "$title", kind: "quickfix", edits, problem: list.problem, preferred })
+}
+
+/// Offers something where nothing is wrong, unless a fix does the same.
+priv fn Actions.assist(mut list: Actions, title: str, move edits: Vec<Edit>) {
+    if edits.is_empty() || list.found.any({ a => a.title == title || a.edits == edits }) { return }
+    list.found.push(Action { title: "$title", kind: "refactor.rewrite", edits })
+}
+
+/// What can be done about some problems, and about what stands at `s`.
+pub fn code_actions(ws: Workspace, file: u64, s: u64, e: u64, problems: [Problem]) -> Vec<Action> {
+    let _ = e
+    let .Some(c) = ws.open_code(file) else { return [] }
+    let list = Actions {}
+    for i in 0..problems.len() {
+        let p = problems[i]
+        list.problem = .Some(i)
+        if p.fixable && !list.found.any({ a => a.lint_fix }) {
+            list.found.push(Action { title: "Fix all in this file (`blood lint --fix`)", kind: "quickfix", lint_fix: true, problem: .Some(i) })
+        }
+        if p.s <= p.e && p.e <= c.text.len() { c.solve(p, mut list) }
+    }
+    list.problem = .None
+    c.assist(s, mut list)
+    list.found
+}
+
+priv fn Code.assist(c: Code, s: u64, mut list: Actions) {
+    let ws = c.ws
+    let i = c.index_at(s)
+    let around = c.decl_at(s)
+    let here = i < c.ts.len() && c.ts[i].s <= s
+    if here && c.word(i) is .Match && c.missing_arms(i, .None) is .Some(arms) { list.assist("Add the missing arms", arms.edits) }
+    if around is .Some(id) && ws.decl(id).body is .Some(body) {
+        let brace: Option<u64> = if here && c.word(i) is .OpenBrace { .Some(i) } else if here && c.word(i + 1) is .OpenBrace { .Some(i + 1) } else { enclosing(c.ts, i) }
+        if brace is .Some(b) && c.word(b) is .OpenBrace { list.assist("Fill in the missing fields", c.missing_fields(b)) }
+        if here && c.is_name(i) && c.str(i) != "_" && c.let_at(id, body, c.ts[i].s) is .Some(l) && !l.annotated && l.ty.is_known() {
+            list.assist("Annotate as `${type_text(l.ty)}`", [Edit { s: l.e, e: l.e, text: ": ${type_text(l.ty.with_mode(.Plain))}" }])
+        }
+    }
+    if around is .Some(id) && ws.decl(id).kind is .Impl | .Layer {
+        let (count, edits) = c.missing_functions(id)
+        list.assist("Add $count missing function${if count > 1 { "s" } else { "" }}", edits)
+    }
+}
+
+/// The name that a `let` binds at an offset.
+priv fn Code.let_at(c: Code, id: DeclId, body: Span, s: u64) -> Option<Local> {
+    let found: Option<Local> = .None
+    let cx = c.enter(.Some(id))
+    c.walk_past(body.s, body.e, [], s + 1, mut cx, { _, mut _ => }) { l, _, _ => if l.s == s { found = .Some(l.clone()) } }
+    found
+}

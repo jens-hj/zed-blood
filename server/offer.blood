@@ -218,7 +218,7 @@ pub fn Offers.add_variants(mut list: Offers, ws: Workspace, id: DeclId, how: Var
         let one = v.positional || v.fields.len() == 1
         let places: Vec<str> = []
         for n in 0..v.fields.len() {
-            let name: str = if is_digit(v.fields[n].name.byte(0)) { if n < 4 { "xyzw"[n..n + 1].clone() } else { "x$n" } } else { v.fields[n].name.clone() }
+            let name: str = if is_digit(v.fields[n].name.byte(0)) { place_name(n) } else { v.fields[n].name.clone() }
             places.push(if one || how.pattern { place(n + 1, name) } else { "$name: ${place(n + 1, name)}" })
         }
         let text = "$dot${v.name}"

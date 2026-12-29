@@ -1,0 +1,447 @@
+/// What to do about each of the compiler's complaints. They are known by their code; the message says the rest.
+namespace server
+
+pub fn Code.solve(c: Code, p: Problem, mut list: Actions) {
+    match p.code {
+        "unhandled_failure" => c.solve_failure(p, mut list)
+        "service_wiring" => c.solve_service(p, mut list)
+        "missing_struct_field" => {
+            let i = c.index_at(p.s)
+            while i < c.ts.len() && c.ts[i].s < p.e {
+                if c.word(i) is .OpenBrace { return list.fix("Fill in the missing fields", c.missing_fields(i)) }
+                i += 1
+            }
+        }
+        "non_exhaustive_match" => {
+            let names = quoted(p.message[..std.text.find_byte_in(p.message, 0, p.message.len(), ';')])
+            let title: str = if names.len() > 1 { "Add the missing arms" } else { "Add the missing arm" }
+            if c.missing_arms(c.index_at(p.s), .Some(names)) is .Some(arms) { list.offer(title, arms.edits, arms.sure) }
+        }
+        "unbound_name" => c.solve_name(p, mut list)
+        "unknown_field" => c.solve_field(p, mut list)
+        "dot_call" => c.solve_call(p, mut list)
+        "convention_mismatch" => for mode in ["mut", "move"] {
+            if p.message.contains("write `$mode` at the call") { list.fix("Pass it with `$mode`", [Edit { s: p.s, e: p.s, text: "$mode " }]) }
+        }
+        "old_syntax" => c.solve_old(p, mut list)
+        "syntax_error" => c.solve_syntax(p, mut list)
+        "type_mismatch" => c.solve_type(p, mut list)
+        "cannot_mutate_immutable_borrow" => {
+            let .Some(id) = c.decl_at(p.s) else { return }
+            let name = c.text[p.s..word_end(c.text, p.s)]
+            for q in c.ws.decl(id).params {
+                if q.name == name && q.mode is .Plain { list.fix("Take `$name` by `mut`", [Edit { s: q.span.s, e: q.span.s, text: "mut " }]) }
+            }
+        }
+        _ => {}
+    }
+}
+
+// Reading messages
+
+/// What stands between backticks.
+priv fn quoted(message: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < message.len() {
+        let s = std.text.find_byte_in(message, i, message.len(), '`') + 1
+        let e = if s < message.len() { std.text.find_byte_in(message, s, message.len(), '`') } else { message.len() }
+        if e >= message.len() { return out }
+        if e > s { out.push(message[s..e].clone()) }
+        i = if e > s { e + 1 } else { e }
+    }
+    out
+}
+
+/// What follows `before` in a message, up to `after`.
+priv fn between(message: str, before: str, after: str) -> Option<str> {
+    let at = std.text.find(message, before) ?? message.len()
+    if at == message.len() { return .None }
+    let s = at + before.len()
+    let e = std.text.find_from(message, after, s) ?? message.len()
+    if e > s && e < message.len() { .Some(message[s..e].clone()) } else { .None }
+}
+
+/// Where the word at `s` ends.
+priv fn word_end(text: str, s: u64) -> u64 {
+    let e = s
+    while e < text.len() && is_word_byte(text.byte(e)) { e += 1 }
+    e
+}
+
+priv fn is_word(text: str) -> bool { !text.is_empty() && word_end(text, 0) == text.len() }
+
+/// Whether this is `.name()`.
+priv fn is_dot_call(text: str) -> bool { text.starts_with(".") && text.ends_with("()") && is_word(text[1..text.len() - 2]) }
+
+/// A full name as code in a namespace writes it.
+priv fn Workspace.near(ws: Workspace, full: str, ns: str) -> str { if ws.named(full) is .Some(id) { spelled(ws, id, ns) } else { "$full" } }
+
+// Failures and services
+
+priv fn Code.solve_failure(c: Code, p: Problem, mut list: Actions) {
+    let ws = c.ws
+    let raised = between(p.message, "raises ", ", which is not handled") ?? between(p.message, "raises ", ", which are not handled") ?? ""
+    let names = quoted(if raised.is_empty() { p.message } else { raised })
+    if raised.is_empty() { names.truncate(1) }
+    let .Some(id) = c.decl_at(p.s) else { return }
+    if names.is_empty() { return }
+    let d = ws.decl(id)
+    let marks = !raised.is_empty() && !c.text[p.e..].starts_with("?")
+    let edits: Vec<Edit> = if marks { [Edit { s: p.e, e: p.e, text: "?" }] } else { [] }
+    if !(d.kind is .Fn) { return list.fix("Add `?`", edits) }
+    let have: Set<str> = []
+    if d.fails is .Some(row) {
+        for n in row.names { let _ = have.insert(if ws.resolve_from(n, ws.site_of(id)) is .Some(x) { ws.decl(x).full.clone() } else { n.clone() }) }
+    }
+    let short = [ws.near(n, d.ns) for n in names]
+    let missing = [short[i].clone() for i in 0..names.len() if !have.contains(names[i])]
+    if missing.is_empty() {
+        list.fix("Add `?` to pass the failure on", edits)
+    } else if c.clause_edit(id, .Fails, missing) is .Some(edit) {
+        let all: Vec<Edit> = [edit]
+        all.append_move(edits)
+        list.fix("Add ${std.text.join(["`$n`" for n in missing], ", ")} to `fails`", all)
+    }
+    let from = c.index_at(p.s)
+    let to = c.index_at(std.num.max(p.e, 1) - 1) + 1
+    let cx = c.context(p.s)
+    let ty = c.expr(from, to, mut cx).ty
+    let value = c.arm_value(from, to, ty, mut cx, "").text
+    let arms = std.text.join(["$n { .. } => $value" for n in short], ", ")
+    list.suggest("Handle it with `try` … `catch`", [Edit { s: p.s, e: p.e, text: "try { ${c.text[p.s..p.e]}${if marks { "?" } else { "" }} } catch { $arms }" }])
+}
+
+priv fn Code.solve_service(c: Code, p: Problem, mut list: Actions) {
+    let ws = c.ws
+    let .Some(name) = between(p.message, "needs `", "`") else { return }
+    let .Some(id) = c.decl_at(p.s) else { return }
+    let d = ws.decl(id)
+    let short = ws.near(name, d.ns)
+    if d.kind is .Fn {
+        if c.clause_edit(id, .Needs, ["$short"]) is .Some(edit) { list.fix("Add `$short` to `needs`", [edit]) }
+        return
+    }
+    let .Some(body) = d.body else { return }
+    let count: u64 = 0
+    for layer in ws.owned_by(name) {
+        if !(ws.decl(layer).kind is .Layer) || ws.decl(layer).short == "Live" || count == 3 { continue }
+        count += 1
+        let path = spelled(ws, layer, d.ns)
+        // `provide { .. }` is there already.
+        let edit = if c.back(body.s, 1) is .CloseBrace { list_edit(c.text, c.ts[body.s - 1].s, ["$path"]) } else { Edit { s: c.ts[body.s].s, e: c.ts[body.s].s, text: "provide { $path } " } }
+        list.suggest("Provide `$path`", [edit])
+    }
+}
+
+/// Adds names to a function's `needs` or `fails`, writing the clause when there is none.
+priv fn Code.clause_edit(c: Code, id: DeclId, kind: Word, names: [str]) -> Option<Edit> {
+    let d = c.ws.decl(id)
+    let needs = kind is .Needs
+    if (if needs { d.needs } else { d.fails }) is .Some(row) { return if row.close is .Some(at) { .Some(list_edit(c.text, at, names)) } else { .None } }
+    let i = std.slice.partition_point(c.ts) { t => t.s < d.name_span.e }
+    while i < c.ts.len() && !(c.word(i) is .OpenParen) { i += 1 }
+    // One that the compiler provides has no clauses.
+    if i >= c.ts.len() || d.head_end < d.name_span.e { return .None }
+    i = skip(c.ts, i, c.ts.len())
+    let text = "${if needs { "needs" } else { "fails" }} { ${joined(names, ", ")} }"
+    while i < c.ts.len() && c.ts[i].s < d.head_end {
+        if c.word(i) is .Requires | .Ensures || (needs && c.word(i) is .Fails) { return .Some(Edit { s: c.ts[i].s, e: c.ts[i].s, text: "$text " }) }
+        i = step(c.ts, i, c.ts.len())
+    }
+    .Some(Edit { s: d.head_end, e: d.head_end, text: " $text" })
+}
+
+/// Adds names before the `}` at `close`.
+priv fn list_edit(text: str, close: u64, names: [str]) -> Edit {
+    let at = close
+    while at > 0 && is_space(text.byte(at - 1)) { at -= 1 }
+    let before: u8 = if at > 0 { text.byte(at - 1) } else { 0 }
+    Edit { s: at, e: at, text: "${if before == '{' || before == ',' { " " } else { ", " }}${joined(names, ", ")}${if at == close { " " } else { "" }}" }
+}
+
+// Names
+
+/// A path that a name could have been meant to be, and how many of the words written it replaces.
+priv struct Guess {
+    path: str
+    words: u64
+}
+
+priv fn Code.solve_name(c: Code, p: Problem, mut list: Actions) {
+    let ws = c.ws
+    let said = p.message[after_last(p.message, "unbound_name: ")..]
+    let name = said[..path_end(said, 0)].clone()
+    if name.is_empty() { return }
+    let at = std.text.find_from(c.text, name, p.s) ?? c.text.len()
+    if at > p.e || at == c.text.len() { return }
+    let cx = c.context(p.s)
+    // The compiler names what it cannot place. The words after it say more: `text.starts_with` can only be in `std.text`.
+    let hole = at > 0 && c.text.byte(at - 1) == '$'
+    let given = std.text.split(name, ".")
+    let words = if hole { given.clone() } else { std.text.split(c.text[at..path_end(c.text, at)].clone(), ".") }
+    let guesses: Vec<Guess> = []
+    let n = words.len()
+    while n >= given.len() && n > 0 && guesses.is_empty() {
+        let tail = ".${joined(words[..n], ".")}".replace("r#", "")
+        let fits: Vec<DeclId> = []
+        for x in ws.with_short(words[n - 1]) {
+            if cx.decl != .Some(x) && ".${ws.decl(x).full}".ends_with(tail) && ws.can_use(x, cx, .Name) && (n == words.len() || ws.leads_to(ws.decl(x).full, words[n])) { fits.push(x) }
+        }
+        fits.sort_by { a, b => if a.file == b.file { a.index.cmp(b.index) } else { a.file.cmp(b.file) } }
+        // Own code before the library, functions of a namespace before those of a type.
+        for rank in 0..4u64 {
+            for x in fits {
+                let library: u64 = if ws.is_library(x) { 2 } else { 0 }
+                let inner: u64 = if ws.named(ws.decl(x).owner) is .Some(_) { 1 } else { 0 }
+                if library + inner == rank { guesses.push(Guess { path: spelled_in(ws, x, cx), words: n }) }
+            }
+        }
+        n -= 1
+    }
+    if between(p.message, "did you mean ", "?") is .Some(meant) {
+        for q in std.text.split(meant.replace("`", "").replace(" or ", ", "), ", ") {
+            if words.len() == given.len() || ws.leads_to(q, words[given.len()]) { guesses.push(Guess { path: ws.near(q, cx.ns), words: given.len() }) }
+        }
+    }
+    let written = std.text.join(words, ".")
+    let seen: Set<str> = [written]
+    let all: Vec<Guess> = []
+    for g in guesses {
+        let whole = g.path.clone()
+        for w in words[g.words..] { whole.push(".$w") }
+        if seen.insert(whole) { all.push(Guess { path: g.path.clone(), words: g.words }) }
+    }
+    // What is in the program comes before the library.
+    let order: Vec<u64> = []
+    for own in [true, false] {
+        for i in 0..all.len() { if (ws.resolve(all[i].path, cx.ns) is .Some(x) && !ws.is_library(x)) == own { order.push(i) } }
+    }
+    order.truncate(6)
+    for i in order {
+        let g = all[i]
+        let e = at + joined(words[..g.words], ".").len()
+        list.offer("Use `${g.path}`", [Edit { s: at, e, text: if hole && !is_word(g.path) { "{${g.path}}" } else { g.path.clone() } }], all.len() == 1)
+    }
+}
+
+/// Where the last `what` in a text ends, or 0.
+priv fn after_last(text: str, what: str) -> u64 {
+    let from: u64 = 0
+    loop {
+        let at = std.text.find_from(text, what, from) ?? text.len()
+        if at >= text.len() { return from }
+        from = at + what.len()
+    }
+}
+
+/// Where the path at `s` ends: names with dots between them.
+priv fn path_end(text: str, s: u64) -> u64 {
+    let e = s
+    while e < text.len() {
+        let b = text.byte(e)
+        let joins = b == '.' && e > s && e + 1 < text.len() && (is_word_byte(text.byte(e + 1)) || text.byte(e + 1) == '#')
+        if !is_word_byte(b) && b != '#' && !joins { break }
+        e += 1
+    }
+    e
+}
+
+/// Whether `next` can stand behind a full name.
+priv fn Workspace.leads_to(ws: Workspace, full: str, next: str) -> bool {
+    if ws.below(full).any({ x => x == next }) { return true }
+    let .Some(id) = ws.named(full) else { return false }
+    let d = ws.decl(id)
+    d.kind is .Const || variant_of(d, next) is .Some(_) || ws.method(Type.named(full), Site { scope: "" }, next) is .Some(_)
+}
+
+// Fields and methods
+
+priv fn Code.solve_field(c: Code, p: Problem, mut list: Actions) {
+    let names = quoted(p.message)
+    if names.is_empty() { return }
+    let wrong = names[0]
+    let from = p.s
+    let at: Option<u64> = .None
+    while from <= p.e {
+        let next = std.text.find_from(c.text, wrong, from) ?? c.text.len()
+        if next > p.e || next == c.text.len() { break }
+        at = .Some(next)
+        from = next + 1
+        while from < c.text.len() && !c.text.is_char_boundary(from) { from += 1 }
+    }
+    let .Some(s) = at else { return }
+    let e = s + wrong.len()
+    if between(p.message, "did you mean `", "`") is .Some(right) { list.fix("Change to `$right`", [Edit { s, e, text: right.clone() }]) }
+    // `v.len` for `v.len()`
+    let cx = c.context(s + 1)
+    let spot = c.spot(s + 1)
+    let here = spot.code(c)
+    let method: Option<DeclId> = .None
+    if here.name_at(spot.i, s + 1) is .Some(i) && i > 1 {
+        let ty = here.expr(here.chain_start(i + 1), i - 1, mut cx).ty
+        if !ty.is_unknown() { method = c.ws.method(ty, cx.site(), wrong) }
+    }
+    let called = if method is .Some(id) { !c.ws.decl(id).params[1..].any({ q => !q.has_default }) } else { p.message.contains("x.$wrong()") || p.message.contains("v.$wrong()") }
+    if called { list.fix("Call `$wrong()`", [Edit { s: e, e, text: "()" }]) }
+}
+
+priv fn Code.solve_call(c: Code, p: Problem, mut list: Actions) {
+    let ws = c.ws
+    let .Some(wrong) = between(p.message, "no method `.", "`") else { return }
+    let dot = std.text.find_from(c.text, ".$wrong", p.s) ?? c.text.len()
+    let at = dot + 1
+    if !is_word(wrong) || dot == c.text.len() || at > p.e { return }
+    let cx = c.context(at)
+    let spot = c.spot(at)
+    let here = spot.code(c)
+    if spot.i == 0 { return }
+    let ty = here.expr(here.chain_start(spot.i - 1), spot.i - 1, mut cx).ty
+    if ty.is_unknown() { return }
+    let names = [ws.decl(m).short.clone() for m in ws.methods(ty, cx.site())]
+    if ws.type_decl(ty, cx.site()) is .Some(id) { for f in ws.decl(id).fields { names.push(f.name.clone()) } }
+    let close: Vec<(u64, u64)> = []
+    for i in 0..names.len() {
+        let far = distance(wrong, names[i])
+        if far * 3 <= std.num.max(6, names[i].len()) { close.push((far, i)) }
+    }
+    close.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+    close.truncate(3)
+    for n in 0..close.len() { list.offer("Change to `.${names[close[n].1]}`", [Edit { s: at, e: at + wrong.len(), text: names[close[n].1].clone() }], n == 0) }
+}
+
+/// How many letters to add, drop or change to make `b` of `a`.
+priv fn distance(a: str, b: str) -> u64 {
+    let row = [i for i in 0..b.len() + 1]
+    for i in 0..a.len() {
+        let before = row[0]
+        row[0] = i + 1
+        for j in 0..b.len() {
+            let t = row[j + 1]
+            row[j + 1] = std.num.min(std.num.min(t, row[j]) + 1, before + (if a.byte(i) == b.byte(j) { 0 } else { 1 }))
+            before = t
+        }
+    }
+    row[b.len()]
+}
+
+// Spelling
+
+priv fn Code.solve_old(c: Code, p: Problem, mut list: Actions) {
+    let written = c.text[p.s..p.e]
+    if p.message.contains("`let mut` was removed") {
+        let at = if written == "mut" { p.s } else { std.text.find_from(c.text, "mut", p.s) ?? c.text.len() }
+        if at <= p.e && at < c.text.len() {
+            let e = at + 3
+            while e < c.text.len() && is_space(c.text.byte(e)) { e += 1 }
+            return list.fix("Remove `mut`", [Edit { s: at, e, text: "" }])
+        }
+    }
+    if replacement(p.message, written) is .Some(right) { list.fix("Change to `$right`", [Edit { s: p.s, e: p.e, text: right.clone() }]) }
+}
+
+/// What a message like "`&&&` was removed: write `and`" says to write for the first thing it quotes, if that is `written`.
+priv fn replacement(message: str, written: str) -> Option<str> {
+    for verb in [" was ", " is "] {
+        let old = "`$written`$verb"
+        let at = std.text.find(message, old) ?? message.len()
+        if at == message.len() { continue }
+        let rest = message[at + old.len()..].clone()
+        let write = std.text.find(rest, "write `") ?? rest.len()
+        let use_ = std.text.find(rest, "use `") ?? rest.len()
+        return if write < use_ { between(rest, "write `", "`") } else { between(rest, "use `", "`") }
+    }
+    .None
+}
+
+priv fn Code.solve_syntax(c: Code, p: Problem, mut list: Actions) {
+    if between(p.message, "no `as` cast operator; use `", "`") is .Some(cast) && is_dot_call(cast) {
+        let i = c.index_at(p.s)
+        if !(c.word(i) is .As) || i == 0 { return }
+        let s = c.ts[i - 1].e
+        let next = parse_type(c.text, c.ts, i + 1, c.ts.len()).1
+        let e = c.ts[next - 1].e
+        // `n + m as u64`: only the writer knows whether the sum was meant.
+        let from = c.chain_start(i)
+        let all = c.sum_start(from)
+        list.offer("Convert with `$cast`", [Edit { s, e, text: cast.clone() }], all == from)
+        if all < from { list.suggest("Convert all of it with `$cast`", [Edit { s: c.ts[all].s, e: c.ts[all].s, text: "(" }, Edit { s, e, text: ")$cast" }]) }
+        return
+    }
+    if p.message.starts_with("a path uses dots") || p.message.starts_with("type arguments follow the name directly") {
+        let spot = c.spot(p.s + 1)
+        let here = spot.code(c)
+        if here.word(spot.i) is .DoubleColon && here.dotted(spot.i) is .Some(edit) { list.fix("Change to `${edit.text}`", [edit]) }
+        return
+    }
+    if between(p.message, "use `r#", "` to name it") is .Some(name) && c.text[p.s..p.e] == name { list.fix("Change to `r#$name`", [Edit { s: p.s, e: p.e, text: "r#$name" }]) }
+}
+
+/// Where the arithmetic begins whose last operand starts at token `from`: `n * m + k` at its `n`.
+priv fn Code.sum_start(c: Code, from: u64) -> u64 {
+    let i = from
+    while i > 0 {
+        let op = c.word(i - 1)
+        // `<<` is two tokens.
+        let two = op is .Less | .Greater && c.back(i, 2) == op && c.ts[i - 2].e == c.ts[i - 1].s
+        if !two && !(op is .Plus | .Minus | .Star | .Slash | .Percent | .Amp | .Bar | .Caret) { return i }
+        let end = if two { i - 2 } else { i - 1 }
+        if c.is_first(end) { return i }
+        let start = c.chain_start(end)
+        if start >= end { return i }
+        i = start
+    }
+    i
+}
+
+priv fn Word.joins(w: Word) -> bool { w is .DoubleColon | .Dot }
+
+/// The path around the `::` at token `i` as Blood writes it: `Vec::<u64>::new` is `Vec.new<u64>`.
+priv fn Code.dotted(c: Code, i: u64) -> Option<Edit> {
+    let from = i
+    let depth: u64 = 0
+    while from > 0 {
+        let w = c.word(from - 1)
+        let next = c.word(from)
+        if w is .Greater && (depth > 0 || next.joins()) {
+            depth += 1
+        } else if w is .Less && depth > 0 {
+            depth -= 1
+        } else if depth == 0 && !(if c.is_name(from - 1) { next.joins() || next is .Less } else { w.joins() }) {
+            break
+        }
+        from -= 1
+    }
+    let names: Vec<str> = []
+    let args = ""
+    let j = from
+    loop {
+        if c.is_name(j) {
+            names.push(c.str(j).to_owned())
+            j += 1
+        }
+        if j > 0 && c.word(j) is .Less && c.ts[j].s == c.ts[j - 1].e && skip_angles(c.ts, j, c.ts.len(), false) is .Some(close) {
+            args = c.text[c.ts[j].s..c.ts[close - 1].e].clone()
+            j = close
+        }
+        if !c.word(j).joins() || !(c.is_name(j + 1) || c.word(j + 1) is .Less) { break }
+        j += 1
+    }
+    if names.is_empty() { .None } else { .Some(Edit { s: c.ts[from].s, e: c.ts[j - 1].e, text: "${std.text.join(names, ".")}$args" }) }
+}
+
+// Types
+
+priv fn Code.solve_type(c: Code, p: Problem, mut list: Actions) {
+    let e = p.s + c.text[p.s..p.e].trim_end().len()
+    if e == p.s { return }
+    if between(p.message, "convert it with `", "`") is .Some(cast) && is_dot_call(cast) {
+        let simple = c.chain_start(c.index_at(e - 1) + 1) <= c.index_at(p.s)
+        return list.fix("Convert with `$cast`", if simple { [Edit { s: e, e, text: cast.clone() }] } else { [Edit { s: p.s, e: p.s, text: "(" }, Edit { s: e, e, text: ")$cast" }] })
+    }
+    let names = quoted(p.message)
+    if names.len() < 2 { return }
+    for (title, head, tail) in [(".Some", "std.Option", ">"), (".Ok", "std.Result", ",")] {
+        if names[0].starts_with("$head<${names[1]}$tail") && names[0].ends_with(">") { list.fix("Wrap in `$title`", [Edit { s: p.s, e: p.s, text: "$title(" }, Edit { s: e, e, text: ")" }]) }
+    }
+}

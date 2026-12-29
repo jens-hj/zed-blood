@@ -1,0 +1,165 @@
+/// The program:
+///
+///   server --blood /path/to/blood [--memory MB] [-- arguments that make `blood` a language server]
+///
+/// One loop owns everything that is known. Tasks around it read what comes in, wait for processes and read files, and
+/// tell the loop.
+namespace server
+
+/// How much memory to fill with the files of large projects, in MB.
+const MEMORY: u64 = 1024
+/// How many threads read files.
+const READERS: u64 = 4
+
+/// What was asked for on the command line and in the environment.
+priv struct Started {
+    setup: Setup
+    memory: u64
+}
+
+priv fn read_arguments() -> Started needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
+    let words = std.os.args()
+    let blood = std.sys.Env.var("BLOOD") ?? "blood"
+    let memory = MEMORY
+    let args: Vec<str> = ["lsp"]
+    let i: u64 = 0
+    while i < words.len() {
+        let value = if i + 1 < words.len() { words[i + 1].clone() } else { "" }
+        match words[i] {
+            "--blood" => { blood = value }
+            "--memory" => { memory = (try std.text.parse_u64(value)).ok() ?? MEMORY }
+            "--" => {
+                args = words[i + 1..].to_vec()
+                break
+            }
+            _ => {}
+        }
+        i += if words[i].starts_with("--") { 2 } else { 1 }
+    }
+    let user = std.sys.Env.var("HOME") ?? std.sys.Env.var("USERPROFILE") ?? ""
+    let home = std.sys.Env.var("BLOOD_HOME") ?? std.path.join(user, ".blood")
+    let own = (try std.sys.Process.self_path()).ok() ?? ""
+    let dir = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }
+    Started {
+        setup: Setup {
+            blood: with_slashes(blood), args, dir: with_slashes(dir), home: with_slashes(home), path: std.path.split_paths(std.sys.Env.var("PATH") ?? ""),
+            told: if own.is_empty() { "" } else { std.path.join(dir_of(with_slashes(own)), ".told-about-path") },
+            width: std.num.clamp(std.tasks.Tasks.width(), 2, READERS + 1) - 1,
+        },
+        memory: std.num.max(memory, 1) << 20,
+    }
+}
+
+priv fn read_editor(events: std.sync.Channel<Event>) needs { std.sys.Stdio } {
+    let inbox = Inbox.new()
+    let into = std.bytes.Bytes.new()
+    loop {
+        let n = std.sys.Stdio.read_in(mut into) catch { std.sys.IoError { .. } => 0 }
+        if n == 0 { break }
+        inbox.push(into.view_of())
+        into.clear()
+        while inbox.next() is .Some(message) { let _ = events.send(.Editor { message }) }
+    }
+    let _ = events.send(.Leave)
+}
+
+/// The process ends soon after, so it does not matter how well this goes.
+priv fn put_away(move watcher: std.sys.SignalWatcher) needs { std.sys.Signals } {
+    match try std.sys.Signals.close(move watcher) { .Ok(_) | .Err(_) => {} }
+}
+
+/// Takes the watcher out of the channel, for it was made by another thread.
+priv fn await_signal(watchers: std.sync.Channel<std.sys.SignalWatcher>, events: std.sync.Channel<Event>) needs { std.sys.Signals } {
+    let watcher = watchers.recv() catch { std.sync.ChannelClosed => return }
+    let came = std.sys.Signals.wait(watcher, .None) catch { std.sys.IoError { .. } => .None }
+    put_away(move watcher)
+    if came is .Some(_) { let _ = events.send(.Leave) }
+}
+
+priv fn read_files(work: std.sync.Channel<Work>, events: std.sync.Channel<Event>) needs { std.sys.Fs } {
+    loop {
+        let next = work.recv() catch { std.sync.ChannelClosed => return }
+        let _ = events.send(.Done { done: do_work(move next) })
+    }
+}
+
+/// Runs the core until it leaves, and hands on what it wants done. Gives the exit code. `unwanted` holds the last lint run
+/// that is not wanted any more.
+priv fn run_loop(
+    mut core: Core, memory: u64, events: std.sync.Channel<Event>, native: std.sync.Channel<ChildOrder>, lints: std.sync.Channel<LintCommand>,
+    lookups: std.sync.Channel<Lookup>, work: std.sync.Channel<Work>, unwanted: std.sync.Atomic<u64>,
+) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    loop {
+        let now = std.sys.Clock.now() / MS
+        let wait = if core.next_at() is .Some(at) { (at - std.num.min(at, now)) * MS } else { 3600 * 1000 * MS }
+        let event: Event = match events.recv_timeout(wait) {
+            .Ok(next) => move next
+            .Err(_) => .Tick
+        }
+        if event is .Done { .. } { core.memory = (std.perf.rss_bytes() ?? 0) * 100 / memory }
+        core.step(move event, std.sys.Clock.now() / MS)
+        for job in move std.mem.take(mut core.jobs) {
+            match move job {
+                // An editor that is gone will not miss it. That it is gone, the end of its input tells.
+                .Say { text } => { let _ = std.sys.Stdio.write_out_or_broken_pipe(framed(text)) ?? false }
+                .Native { order, dir } => { let _ = native.send(ChildOrder { order, dir }) }
+                .Lint { command } => { let _ = lints.send(move command) }
+                .StopLint { id } => unwanted.store(id, .Relaxed)
+                .Manual { name, dir } => { let _ = lookups.send(Lookup { name, dir }) }
+                .Work { work: piece } => { let _ = work.send(move piece) }
+                .Leave { code } => return code
+            }
+        }
+    }
+}
+
+pub fn main() {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.sys.Process.ignore_sigpipe()
+        let Started { setup, memory } = read_arguments()
+        let blood = setup.blood.clone()
+        let args = setup.args.clone()
+        let readers = setup.width
+        let events: std.sync.Channel<Event> = std.sync.Channel.unbounded()
+        let native: std.sync.Channel<ChildOrder> = std.sync.Channel.unbounded()
+        let lints: std.sync.Channel<LintCommand> = std.sync.Channel.unbounded()
+        let lookups: std.sync.Channel<Lookup> = std.sync.Channel.unbounded()
+        let work: std.sync.Channel<Work> = std.sync.Channel.unbounded()
+        let unwanted: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+        // Before there are threads, so that none of them is ended by a signal.
+        let watchers: std.sync.Channel<std.sys.SignalWatcher> = std.sync.Channel.unbounded()
+        match try std.sys.Signals.open([.Term, .Int, .Hup]) {
+            .Ok(watcher) => match watchers.send(move watcher) {
+                .Ok(_) => {}
+                .Err(.Full { item } | .Closed { item }) => put_away(move item)
+            }
+            .Err(_) => {}
+        }
+        std.sync.Channel.close(watchers)
+        scope {
+            let keeper = fork { keep_native(blood, args, native, events) }
+            let linter = fork { run_lints(blood, lints, unwanted, events) }
+            let others: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+            others.push(fork { read_editor(events) })
+            others.push(fork { await_signal(watchers, events) })
+            for _ in 0..readers { others.push(fork { read_files(work, events) }) }
+            for _ in 0..2 { others.push(fork { run_lookups(blood, lookups, events) }) }
+            let core = Core.new(move setup)
+            let code = run_loop(mut core, memory, events, native, lints, lookups, work, unwanted)
+            // No child outlives us. Everything else ends with the process.
+            unwanted.store(NEVER, .Relaxed)
+            std.sync.Channel.close(native)
+            std.sync.Channel.close(lints)
+            std.tasks.Task.join_ok(move keeper)
+            std.tasks.Task.join_ok(move linter)
+            std.sys.Process.exit(code)
+            for t in move others { std.tasks.Task.join_ok(move t) }
+        }
+        std.sync.Channel.release(move events)
+        std.sync.Channel.release(move native)
+        std.sync.Channel.release(move lints)
+        std.sync.Channel.release(move lookups)
+        std.sync.Channel.release(move work)
+        std.sync.Channel.close_drain(move watchers) { move w => put_away(move w) }
+    }
+}

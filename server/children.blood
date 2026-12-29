@@ -1,0 +1,164 @@
+/// The toolchain's processes: its language server, which stays, and commands that print something and end. Each has a
+/// task that waits for it, and what comes of it is an event.
+namespace server
+
+const MS: u64 = 1_000_000
+/// How often to look for something to send while the child is silent: right after some traffic, and later.
+const AWAKE: u64 = 2 * MS
+const DROWSY: u64 = 25 * MS
+/// How long a child may take to go before it is ended by force.
+const FAREWELL: u64 = 100 * MS
+/// How much to keep of what a child says when things go wrong.
+const TAIL: u64 = 2000
+
+/// An order for the child, and where to start it.
+pub struct ChildOrder {
+    pub order: NativeOrder
+    pub dir: str
+}
+
+/// Runs the toolchain's language server as told, until the channel of orders is closed.
+pub fn keep_native(blood: str, args: [str], orders: std.sync.Channel<ChildOrder>, events: std.sync.Channel<Event>) needs { std.sys.Process, std.sys.Clock } {
+    loop {
+        let next = orders.recv() catch { std.sync.ChannelClosed => return }
+        // What is meant for a child that is gone comes too late.
+        let .Start { child } = next.order else { continue }
+        let cmd = std.sys.command(blood)
+        for a in args { std.sys.arg(mut cmd, a) }
+        std.sys.in_dir(mut cmd, next.dir)
+        match try std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) {
+            .Err(error) => {
+                let hopeless = error.kind is .NotFound | .Denied
+                let _ = events.send(.NativeGone { child, reason: "spawn $blood ${kind_text(error.kind)}", said: "", hopeless })
+            }
+            .Ok(process) => {
+                let said = serve(child, move process, orders, events)
+                let _ = events.send(move said)
+            }
+        }
+    }
+}
+
+priv fn kind_text(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "ENOENT"
+        .Denied => "EACCES"
+        .Other { code } => "error $code"
+        _ => "failed"
+    }
+}
+
+/// Passes messages both ways until the child ends or has to. Gives the news of its end.
+priv fn serve(child: u64, move process: std.sys.IoChild, orders: std.sync.Channel<ChildOrder>, events: std.sync.Channel<Event>) -> Event needs { std.sys.Process, std.sys.Clock } {
+    let p = process
+    let inbox = Inbox.new()
+    let pending = std.bytes.Bytes.new()
+    let into = std.bytes.Bytes.new()
+    let said = std.bytes.Bytes.new()
+    let awake: u64 = 0
+    let wanted = true
+    while wanted {
+        loop {
+            match orders.try_recv() {
+                .Ok(next) => {
+                    if next.order is .Tell { child: whom, text } && whom == child { pending.push_str(framed(text)) }
+                    if next.order is .Kill { child: whom } && whom == child { wanted = false }
+                }
+                .Err(.Empty) => break
+                .Err(.Closed) => {
+                    wanted = false
+                    break
+                }
+            }
+        }
+        // A child that takes nothing for now is given the rest later. One that takes nothing any more is about to end.
+        let sent = p.write_some(pending.view_of()) catch { std.sys.IoError { .. } => 0 }
+        if sent > 0 { pending.consume(sent) }
+        let now = std.sys.Clock.now()
+        if sent > 0 || !pending.is_empty() { awake = now + 1000 * MS }
+        match try p.read_stdout_within(mut into, if now < awake { AWAKE } else { DROWSY }) {
+            .Ok(n) => {
+                if n == 0 { break }
+                inbox.push(into.view_of())
+                into.clear()
+                while inbox.next() is .Some(message) { let _ = events.send(.Native { child, message }) }
+            }
+            .Err(error) => { if !(error.kind is .TimedOut) { break } }
+        }
+        listen(mut p, mut said)
+    }
+    let exit = part_with(move p, wanted)
+    .NativeGone { child, reason: "blood lsp stopped ($exit)", said: std.bytes.Bytes.into_str_lossy(move said), hopeless: false }
+}
+
+/// Keeps the end of what the child writes to its error output.
+priv fn listen(mut p: std.sys.IoChild, mut said: std.bytes.Bytes) {
+    loop {
+        let n = p.read_stderr_within(mut said, 0) catch { std.sys.IoError { .. } => 0 }
+        if n == 0 { break }
+    }
+    if said.len() > 2 * TAIL { said.consume(said.len() - TAIL) }
+}
+
+/// Waits for a child that closed its output, or asks one to go that is not wanted. Gives its exit code or signal.
+priv fn part_with(move process: std.sys.IoChild, ended: bool) -> str needs { std.sys.Process } {
+    let p = process
+    // Where it cannot be asked to go it is ended by force right away.
+    let heard = ended || (try std.sys.Process.kill(p.pid().to_u64(), std.os.SIGTERM)).is_ok()
+    let exit = p.wait_within(if heard { FAREWELL } else { 0 }) catch { std.sys.IoError { .. } => .None }
+    std.sys.IoChild.abort(move p)
+    match exit {
+        .Some(.Code { code }) => "$code"
+        .Some(.Signal { number }) => if number == 9 { "SIGKILL" } else if number == 15 { "SIGTERM" } else if number == 11 { "SIGSEGV" } else if number == 6 { "SIGABRT" } else { "signal $number" }
+        _ => "null"
+    }
+}
+
+/// What a command printed, and whether it says that all went well. Nothing if it cannot run, takes too long or is not
+/// `wanted` any more.
+priv fn output_of(blood: str, args: [str], dir: str, patience: u64, wanted: () -> bool) -> Option<(str, bool)> needs { std.sys.Process, std.sys.Clock } {
+    let cmd = std.sys.command(blood)
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.in_dir(mut cmd, dir)
+    // It must not take our input.
+    let p = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stderr: .Null, ..std.sys.SpawnOptions.piped() }) catch { std.sys.IoError { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now() + patience
+    let done = false
+    while !done && wanted() && std.sys.Clock.now() < until {
+        match try p.read_stdout_within(mut out, DROWSY) {
+            .Ok(n) => { done = n == 0 }
+            .Err(error) => { if !(error.kind is .TimedOut) { break } }
+        }
+    }
+    if !done {
+        let _ = part_with(move p, false)
+        return .None
+    }
+    let exit = std.sys.IoChild.close_exit(move p) catch { std.sys.IoError { .. } => return .None }
+    .Some((std.bytes.Bytes.into_str_lossy(move out), exit is .Code { code } && code == 0))
+}
+
+/// Runs lint commands one after the other. `unwanted` is the last run that nobody waits for any more.
+pub fn run_lints(blood: str, todo: std.sync.Channel<LintCommand>, unwanted: std.sync.Atomic<u64>, events: std.sync.Channel<Event>) needs { std.sys.Process, std.sys.Clock } {
+    loop {
+        let next = todo.recv() catch { std.sync.ChannelClosed => return }
+        let found = output_of(blood, next.args, next.dir, 120_000 * MS) { => unwanted.load(.Relaxed) < next.id }
+        let _ = events.send(.Linted { printed: if found is .Some((text, _)) { text.clone() } else { "" } })
+    }
+}
+
+/// A library item to look up, and where.
+pub struct Lookup {
+    pub name: str
+    pub dir: str
+}
+
+/// Asks the toolchain about items of its library.
+pub fn run_lookups(blood: str, todo: std.sync.Channel<Lookup>, events: std.sync.Channel<Event>) needs { std.sys.Process, std.sys.Clock } {
+    loop {
+        let next = todo.recv() catch { std.sync.ChannelClosed => return }
+        let found = output_of(blood, ["show", "--sig", "--docs", next.name.clone()], next.dir, 8000 * MS) { => true }
+        let _ = events.send(.Manual { name: next.name.clone(), printed: if found is .Some((text, true)) { text.clone() } else { "" } })
+    }
+}

@@ -5,6 +5,9 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { test } from 'node:test'
+import { complete } from '../complete.mjs'
+import { skillDir } from '../native.mjs'
+import { project } from './helpers.mjs'
 import { open, place } from './session.mjs'
 
 const blood = process.env.BLOOD_REAL
@@ -67,4 +70,55 @@ real('fixes a file, and says what it could not fix', async () => {
   await fix()
   assert.equal((await s.until(m => m.method === 'window/showMessage')).message, '1 finding has no automatic fix.')
   assert.equal(fs.readFileSync(s.file, 'utf8'), text)
+})
+
+const NAMES = {
+  'package.blood': manifest('p'),
+  'parent.blood': 'namespace p\n\npub fn who(n: u64) -> u64 { n }\npub struct Whole { pub n: u64 }\npub const WHOSE: u64 = 1\npriv fn who_not() -> u64 { 1 }\npub trait Whose { fn go(x: Self) -> u8; }\n',
+  'sibling.blood': 'namespace p.sib\n\npub fn who_else() -> u64 { 1 }\n',
+  'child.blood': 'namespace p.b.kid\n\npub fn who_low() -> u64 { 1 }\npub const WHOLE: u64 = 1\npriv const WHO_HID: u64 = 1\n',
+  'same.blood': 'namespace p.b\n\npriv fn who_near() -> u64 { 1 }\npriv struct Whom { n: u64 }\npriv fn Whom.far(w: Whom) -> u64 { w.n }\npub fn whom() -> Whom { Whom { n: 1 } }\npub fn r#return() -> u64 { 1 }\n',
+  'a.blood': `namespace p.a
+
+pub struct St { pub x: u64, priv y: u64, z: u64 }
+pub struct Open { x: u64, y: u64 }
+pub enum Way { A, B }
+pub service Sv { fn hit() -> u64; }
+pub layer Sv.One: Sv { fn hit() -> u64 { 1 } }
+priv layer Sv.Two: Sv { fn hit() -> u64 { 2 } }
+pub fn St.new() -> St { St { x: 1, y: 2, z: 3 } }
+priv fn St.sec(s: St) -> u64 { s.y }
+pub fn St.sum(s: St) -> u64 { s.x + s.y }
+priv fn hid() -> u64 { 1 }
+pub fn seen() -> u64 { 1 }
+`,
+}
+
+real('every name offered can be written there', () => {
+  const places = {
+    '(m: Map<str, u64>)': ['let r = wh‸', 'let r = ‸', 'let r = "v $wh‸"', 'let r = m.‸'],
+    '(who: u64, kid: u64)': ['let r = wh‸'],
+    '(mut s: p.a.St)': ['let r = s.‸', 's.‸ = 3'],
+    '(s: Whom)': ['let r = s.‸'],
+    '()': ['let r: Wh‸ = 0', 'let r = p.a.‸', 'let r = p.a.St.‸', 'let r = p.a.Open { ‸ }', 'let r = p.a.St { ‸ }'],
+    '() needs { ‸ }': ['let r = 0'],
+  }
+  let checked = 0
+  for (const [head, bodies] of Object.entries(places)) for (const body of bodies) {
+    const { ws, file, offset } = project({ ...NAMES, 'probe.blood': `namespace p.b\n\nfn probe${head} {\n    ${body}\n}\n` })
+    ws.loadLibrary(skillDir(blood))
+    const { items, from, to } = complete(ws, file, offset, true)
+    // Keywords and namespaces are only the start of something.
+    const code = items.filter(i => i.kind !== 14 && i.kind !== 9).map((item, n) => {
+      const text = item.edit.replace(/\$\{\d+:(\w+)\}(?=[^()]*=>)/g, '$1').replace(/\$\{\d+:\w+\}|\$\d/g, '0')
+      checked++
+      return (file.text.slice(0, from) + text + file.text.slice(to)).slice('namespace p.b'.length).replace('fn probe', `fn probe_${n}`)
+    })
+    const dir = place({ ...NAMES, 'probe.blood': `namespace p.b\n\nfn probe${head.replace('‸', '')} {}\n${code.join('')}` })
+    const { stdout, stderr } = spawnSync(blood, ['check', '--all-errors'], { cwd: dir, encoding: 'utf8' })
+    // A name nobody knows or may use. That a call lacks its arguments' types is no fault of the name.
+    const wrong = (stdout + stderr).split('\n').filter(l => /^\[load\]|rejected (unbound_name|sealed_|privacy_|dot_call|unknown_field)/.test(l))
+    assert.deepEqual(wrong, [], `${body} in probe${head}`)
+  }
+  assert.ok(checked > 200, `${checked} names`)
 })

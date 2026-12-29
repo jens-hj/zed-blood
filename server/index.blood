@@ -557,6 +557,14 @@ priv fn fits_item(slice: Type, item: Option<Type>) -> bool {
     want == got.name || split_name(want).1 == split_name(got.name).1
 }
 
+/// The method of this name, as the first of `methods` that has it.
+pub fn Workspace.method(ws: Workspace, t: Type, site: Site, name: str) -> Option<DeclId> {
+    for id in ws.methods(t, site) {
+        if ws.decl(id).short == name { return .Some(id) }
+    }
+    .None
+}
+
 /// Functions callable as `value.name(...)` on a type whose names stand at `site`. The caller knows what `Self` is.
 pub fn Workspace.methods(ws: Workspace, t: Type, site: Site) -> Vec<DeclId> {
     let head = ws.head(t, site)

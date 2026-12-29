@@ -1,0 +1,94 @@
+/// What is known at a point in the code: the names in scope and what surrounds it.
+namespace server
+
+pub struct Local {
+    pub name: str
+    pub ty: Type
+    pub s: u64
+    pub e: u64
+    pub mode: Mode = .Plain
+    pub param: bool = false
+    /// Its type is written beside it.
+    pub annotated: bool = false
+    /// `Line { id }`: the same word names a field.
+    pub shorthand: bool = false
+    /// Where else it is bound: `.A(x) | .B(x)` makes one `x`.
+    pub also: Vec<u64> = []
+}
+
+pub struct Context {
+    pub file: u64
+    pub ns: str = ""
+    /// The directory of the package.
+    pub package: str = ""
+    pub type_params: Vec<TypeParam> = []
+    /// What `Self` is, inside an `impl`.
+    pub self_type: Type = Type.unknown()
+    pub decl: Option<DeclId> = .None
+    /// Names in scope, innermost last. One may hide another.
+    pub locals: Vec<Local> = []
+    /// Every name bound on the way, when somebody wants them kept.
+    pub keep: bool = false
+    pub bound: Vec<Local> = []
+    /// How deep we are in expressions within expressions.
+    pub depth: u64 = 0
+}
+
+pub fn Context.site(cx: Context) -> Site { Site { scope: cx.ns } }
+
+pub fn Context.local(cx: Context, name: str) -> Option<view Local> {
+    let i = cx.locals.len()
+    while i > 0 {
+        i -= 1
+        if cx.locals[i].name == name { return .Some(cx.locals[i]) }
+    }
+    .None
+}
+
+pub fn Context.has(cx: Context, name: str) -> bool { cx.local(name) is .Some(_) }
+
+pub fn Context.type_param(cx: Context, name: str) -> Option<view TypeParam> {
+    for p in cx.type_params {
+        if p.name == name { return .Some(p) }
+    }
+    .None
+}
+
+pub fn Context.bind(mut cx: Context, move local: Local) {
+    if cx.keep { cx.bound.push(local.clone()) }
+    cx.locals.push(local)
+}
+
+pub fn Context.bind_all(mut cx: Context, locals: [Local]) {
+    for l in locals { cx.bind(l.clone()) }
+}
+
+/// Leaves scopes: forgets all but the first `count` names.
+pub fn Context.leave(mut cx: Context, count: u64) { cx.locals.truncate(count) }
+
+/// A name in the place of a token.
+pub fn Code.local(c: Code, i: u64, move ty: Type) -> Local { Local { name: c.str(i).to_owned(), ty, s: c.ts[i].s, e: c.ts[i].e } }
+
+/// What is known at the start of a declaration's body, or outside of all.
+pub fn Code.enter(c: Code, decl: Option<DeclId>) -> Context {
+    let f = c.ws.files[c.file]
+    let cx = Context { file: c.file, package: c.ws.package_of(f.path), decl }
+    let .Some(id) = decl else {
+        let own = f.own()
+        if own.len() > 0 { cx.ns = own[own.len() - 1].ns.clone() }
+        return cx
+    }
+    let d = c.ws.decl(id)
+    cx.ns = d.ns.clone()
+    cx.type_params = d.type_params.clone()
+    if d.parent is .Some(p) {
+        for t in f.decls[p].type_params { cx.type_params.push(t.clone()) }
+        if f.decls[p].kind is .Impl { cx.self_type = f.decls[p].ty.clone() }
+    }
+    for p in d.params { cx.locals.push(param_local(p)) }
+    cx
+}
+
+pub fn param_local(p: Slot) -> Local {
+    Local { name: p.name.clone(), ty: p.ty.clone(), s: p.span.s, e: p.span.e, mode: p.mode, param: true, annotated: true }
+}

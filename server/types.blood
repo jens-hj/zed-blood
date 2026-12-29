@@ -23,6 +23,8 @@ pub enum Shape {
     Slice
     /// `(A, B) -> C`: the parameters, then the result.
     Function
+    /// What `a..b` gives: a range of its one part. Nobody writes this type.
+    Range
 }
 
 @derive(Eq)
@@ -64,7 +66,7 @@ pub fn Type.result(t: Type) -> view Type requires t.shape is .Function { t.parts
 
 /// Whether every part of the type is known.
 pub fn Type.is_known(t: Type) -> bool {
-    if t.shape is .Unknown || t.name == "_" { return false }
+    if t.shape is .Unknown | .Range || t.name == "_" { return false }
     for part in t.parts {
         if !part.is_known() { return false }
     }
@@ -116,6 +118,10 @@ pub fn Type.write_to(t: Type, mut out: str) {
             out.push("[")
             write_types(t.parts, mut out)
             out.push("]")
+        }
+        .Range => {
+            t.parts[0].write_to(mut out)
+            out.push("..")
         }
         .Function => {
             let params = t.params()

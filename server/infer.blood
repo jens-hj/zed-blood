@@ -1,0 +1,563 @@
+/// Types of expressions. A best effort: what is unclear stays unknown and is never guessed.
+namespace server
+
+/// How far an expression can reach. In the `head` of an `if`, `match` or `for` a brace opens the body.
+@derive(Copy)
+struct Reach {
+    end: u64
+    head: bool = false
+    depth: u64 = 0
+}
+
+/// One level further down.
+fn Reach.deeper(r: Reach) -> Reach { Reach { depth: r.depth + 1, ..r } }
+
+/// Something inside brackets.
+fn Reach.inner(r: Reach, end: u64) -> Reach { Reach { end, depth: r.depth + 1 } }
+
+/// Whether a failure waits for `?`, `??` or `catch`. With `Maybe` that depends on a closure that was passed.
+@derive(Copy, Eq)
+enum Failure {
+    No
+    Maybe
+    Yes
+}
+
+/// What an expression gives, and the index after it.
+pub struct Value {
+    pub ty: Type = Type.unknown()
+    pub next: u64
+    fails: Failure = .No
+    /// The errors of the call it ends with.
+    errors: Vec<Type> = []
+    /// The function it names, which is not called yet.
+    callee: Option<Member> = .None
+}
+
+/// What a name after a dot, or a path, stands for.
+pub struct Member {
+    /// A function or another item. With `variant` the enum that has it.
+    pub decl: Option<DeclId> = .None
+    pub variant: Option<u64> = .None
+    /// A field, and the type that has it.
+    pub field: Option<u64> = .None
+    pub owner: Option<DeclId> = .None
+    pub local: Option<Local> = .None
+    /// What stands before the dot, when that is a value.
+    pub receiver: Type = Type.unknown()
+    /// What `Self` is for a function called on its type.
+    pub self_type: Type = Type.unknown()
+    pub ty: Type = Type.unknown()
+    /// `clone` and `to_owned`, which every value has.
+    pub builtin: bool = false
+}
+
+/// What type parameters stand for. One that is here can still be unknown.
+pub struct Bindings {
+    names: Vec<str> = []
+    types: Vec<Type> = []
+}
+
+fn Bindings.find(b: Bindings, name: str) -> Option<u64> { b.names.find_index { n => n == name } }
+
+pub fn Bindings.set(mut b: Bindings, name: str, move ty: Type) {
+    if b.find(name) is .Some(i) {
+        b.types[i] = ty
+    } else {
+        b.names.push("$name")
+        b.types.push(ty)
+    }
+}
+
+fn Type.with_mode(t: Type, mode: Mode) -> Type {
+    let out = t.clone()
+    out.mode = mode
+    out
+}
+
+/// Part `i` of a slice or of a path with arguments.
+priv fn part(t: Type, i: u64) -> Type { if t.shape is .Slice | .Path && i < t.parts.len() { t.parts[i].clone() } else { Type.unknown() } }
+
+priv fn or_else(move a: Type, move b: Type) -> Type { if a.is_unknown() { b } else { a } }
+
+// Expressions
+
+const MAX_EXPR: u64 = 24
+const MAX_UNARY: u64 = 64
+/// Expressions within blocks within expressions. Nobody wrote what goes on further, and the stack has an end.
+const MAX_NESTED: u64 = 400
+
+/// The type of the expression at `i`.
+pub fn Code.expr(c: Code, i: u64, end: u64, mut cx: Context) -> Value { c.value(i, Reach { end }, mut cx) }
+
+/// The same in the head of an `if`, `match` or `for`.
+pub fn Code.head_expr(c: Code, i: u64, end: u64, mut cx: Context) -> Value { c.value(i, Reach { end, head: true }, mut cx) }
+
+fn Code.value(c: Code, i: u64, reach: Reach, mut cx: Context) -> Value {
+    if reach.depth > MAX_EXPR || cx.depth > MAX_NESTED { return Value { next: reach.end } }
+    cx.depth += 1
+    let out = c.operators(i, reach, mut cx)
+    cx.depth -= 1
+    out
+}
+
+priv fn Code.operators(c: Code, i: u64, reach: Reach, mut cx: Context) -> Value {
+    let left = c.unary(i, reach, mut cx)
+    loop {
+        let at = left.next
+        if at >= reach.end || at >= c.ts.len() { return left }
+        let t = c.ts[at]
+        if !(t.kind is .Mark || t.word is .Is) { return left }
+        if t.word.assigns() || t.word is .Comma | .Semicolon | .CloseParen | .CloseBracket | .CloseBrace | .FatArrow | .Colon | .OpenBrace {
+            return left
+        }
+        if t.breaks > 0 && t.word is .Minus | .Bar | .Dot { return left }
+        if t.word is .Is { return Value { ty: Type.named("bool"), next: c.pattern_end(at + 1, reach.end) } }
+        if t.word is .Range | .RangeInclusive {
+            let r = c.unary(at + 1, reach.deeper(), mut cx)
+            let item = or_else(or_else(move left.ty, move r.ty), Type.named("u64"))
+            left = Value { ty: Type { shape: .Range, parts: [move item] }, next: r.next }
+            continue
+        }
+        let next = at + 1
+        let compares = t.word.compares()
+        let computes = t.word.computes()
+        if t.word is .Less | .Greater && c.word(next) == t.word && c.ts[next].s == t.e {
+            next += 1
+            compares = false
+            computes = true
+        }
+        if !compares && !computes && !(t.word is .Default) { return left }
+        let r = c.unary(next, reach.deeper(), mut cx)
+        let ty = if compares {
+            Type.named("bool")
+        } else if t.word is .Default {
+            or_else(c.handled(move left.ty, left.fails), move r.ty)
+        } else {
+            or_else(move left.ty, move r.ty)
+        }
+        if r.next < next { return Value { ty, next } }
+        left = Value { ty, next: r.next }
+    }
+}
+
+priv fn Code.unary(c: Code, i: u64, reach: Reach, mut cx: Context) -> Value {
+    if i >= c.ts.len() || i >= reach.end || reach.depth > MAX_UNARY { return Value { next: reach.end } }
+    match c.ts[i].word {
+        // A local can be called `view`.
+        .Minus | .Tilde | .Move | .Mut | .View if !(c.ts[i].word is .View) || !cx.has("view") => return c.unary(i + 1, reach.deeper(), mut cx)
+        .Bang => return Value { ty: Type.named("bool"), next: c.unary(i + 1, reach.deeper(), mut cx).next }
+        .Try if !(c.word(i + 1) is .OpenBrace) => {
+            // A `Result` of what the call gives and the one error it fails with.
+            let v = c.unary(i + 1, reach.deeper(), mut cx)
+            if v.ty.is_unknown() { return Value { next: v.next } }
+            let error = if v.errors.len() == 1 { v.errors[0].clone() } else { Type.unknown() }
+            return Value { ty: Type.path("Result", [move v.ty, move error]), next: v.next }
+        }
+        _ => {}
+    }
+    let first = c.primary(i, reach, mut cx)
+    c.postfix(move first, i, reach, mut cx)
+}
+
+priv fn Code.primary(c: Code, i: u64, reach: Reach, mut cx: Context) -> Value {
+    let end = reach.end
+    let t = c.ts[i]
+    match t.kind {
+        .Number => return Value { ty: number_type(c.str(i)), next: i + 1 }
+        .Char => return Value { next: i + 1 }
+        .Text => return Value { ty: if c.str(i).starts_with("b\"") { Type.slice_of(Type.named("u8")) } else { Type.named("str") }, next: i + 1 }
+        _ => {}
+    }
+    match t.word {
+        .OpenParen => return c.group(i, reach, mut cx)
+        .OpenBracket => {
+            let close = skip(c.ts, i, end)
+            if close == i + 2 { return Value { next: close } }
+            let mark = cx.locals.len()
+            c.comprehension(i, close, mut cx)
+            let item = c.value(i + 1, reach.inner(close - 1), mut cx).ty
+            cx.leave(mark)
+            return Value { ty: if item.is_unknown() { item } else { Type.path("Vec", [move item]) }, next: close }
+        }
+        .OpenBrace => return Value { next: skip(c.ts, i, end) }
+        .Dot => {
+            let j = i + 2
+            if (c.word(j) is .OpenParen && !c.is_first(j)) || (c.word(j) is .OpenBrace && !reach.head) { j = skip(c.ts, j, end) }
+            return Value { next: std.num.min(j, end) }
+        }
+        _ => if !(t.kind is .Name) { return Value { next: i + 1 } }
+    }
+    match t.word {
+        .True | .False => return Value { ty: Type.named("bool"), next: i + 1 }
+        .If | .Match => return c.branches(i, reach, mut cx)
+        // A local can be called `all` or `scope`.
+        .For | .While | .Loop | .Provide | .Try | .Scope | .Fork | .All | .Race if !(c.word(i + 1) is .Dot) && !cx.has(c.str(i)) => {
+            let .Some(j) = c.find(i + 1, end, .OpenBrace) else { return Value { next: i + 1 } }
+            let k = skip(c.ts, j, end)
+            if t.word is .Provide && c.word(k) is .OpenBrace { k = skip(c.ts, k, end) }
+            if t.word is .Try && c.word(k) is .Catch {
+                return Value { ty: c.block_type(j, reach, mut cx), next: skip(c.ts, k + 1, end) }
+            }
+            if t.word is .For && c.word(k) is .Else { k = skip(c.ts, k + 1, end) }
+            return Value { next: k }
+        }
+        .Return | .Break | .Fail | .Continue | .Assert => {
+            let after = c.word(i + 1)
+            let ends = after is .End | .Comma | .Semicolon | .CloseParen | .CloseBracket | .CloseBrace | .FatArrow | .Colon
+            if ends || c.is_first(i + 1) || after.assigns() { return Value { next: i + 1 } }
+            return Value { next: c.value(i + 1, reach.deeper(), mut cx).next }
+        }
+        .SelfType if !cx.self_type.is_unknown() => return Value { ty: cx.self_type.clone(), next: i + 1 }
+        _ => {}
+    }
+    if cx.local(c.str(i)) is .Some(local) { return Value { ty: local.ty.clone(), next: i + 1 } }
+    c.path_value(i, reach, mut cx)
+}
+
+/// `3u64` says its type. In `0x1f32` that is only digits.
+priv fn number_type(text: str) -> Type {
+    if text.starts_with("0x") || text.starts_with("0X") { return Type.unknown() }
+    for name in ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f16", "f32", "f64"] {
+        if text.ends_with(name) { return Type.named(name) }
+    }
+    Type.unknown()
+}
+
+/// `(a, b)`, or something in parentheses.
+priv fn Code.group(c: Code, i: u64, reach: Reach, mut cx: Context) -> Value {
+    let close = skip(c.ts, i, reach.end)
+    if close == i + 2 { return Value { ty: Type.unit(), next: close } }
+    let parts: Vec<Type> = []
+    let j = i + 1
+    while j + 1 < close {
+        let v = c.value(j, reach.inner(close - 1), mut cx)
+        parts.push(move v.ty)
+        j = std.num.max(v.next, j + 1)
+        while j + 1 < close && !(c.word(j) is .Comma) { j += 1 }
+        j += 1
+    }
+    let single = parts.len() == 1 && !(c.back(close, 2) is .Comma)
+    Value { ty: if single { parts.pop() ?? Type.unknown() } else { Type.tuple(parts) }, next: close }
+}
+
+/// An `if` or `match`: the type of the first branch that has one.
+priv fn Code.branches(c: Code, i: u64, reach: Reach, mut cx: Context) -> Value {
+    let end = reach.end
+    let head = c.value(i + 1, Reach { end, head: true, depth: reach.depth + 1 }, mut cx)
+    let .Some(open) = c.find(head.next, end, .OpenBrace) else { return Value { next: end } }
+    let ty = Type.unknown()
+    if c.word(i) is .If {
+        let mark = cx.locals.len()
+        if c.find(i + 1, open, .Is) is .Some(is_at) {
+            let subject = c.value(c.chain_start(is_at), Reach { end: is_at, head: true, depth: reach.depth + 1 }, mut cx).ty
+            let names = c.pattern(is_at + 1, open, subject, cx)
+            cx.bind_all(names)
+        }
+        ty = c.block_type(open, reach, mut cx)
+        cx.leave(mark)
+    } else {
+        ty = c.match_type(open, reach, head.ty, mut cx)
+    }
+    let j = skip(c.ts, open, end)
+    while c.word(j) is .Else && j < end {
+        j += 1
+        if c.word(j) is .If {
+            let rest = c.primary(j, reach.deeper(), mut cx)
+            return Value { ty: or_else(move ty, move rest.ty), next: rest.next }
+        }
+        if ty.is_unknown() { ty = c.block_type(j, reach, mut cx) }
+        j = skip(c.ts, j, end)
+    }
+    Value { ty, next: j }
+}
+
+/// What the longest path at `i` that names a declaration gives.
+priv fn Code.path_value(c: Code, i: u64, reach: Reach, mut cx: Context) -> Value {
+    let end = reach.end
+    let path = c.str(i).to_owned()
+    // Where each part of the path ends.
+    let cuts: Vec<u64> = [path.len()]
+    let j = i + 1
+    while c.word(j) is .Dot && !c.is_first(j) && c.is_name(j + 1) && j + 1 < end {
+        path.push(".")
+        path.push(c.str(j + 1))
+        cuts.push(path.len())
+        j += 2
+    }
+    if j < end && j < c.ts.len() && c.ts[j].tagged { return Value { ty: c.tagged(path, cx), next: j + 1 } }
+    let n = cuts.len()
+    while n > 0 {
+        let name: view str = path[..cuts[n - 1]]
+        if c.ws.resolve(name, cx.ns) is .Some(id) { return c.item_value(id, name, i + n * 2 - 1, reach, mut cx) }
+        n -= 1
+    }
+    Value { next: i + 1 }
+}
+
+/// What a declaration gives that a path up to `at` names.
+priv fn Code.item_value(c: Code, id: DeclId, path: str, at: u64, reach: Reach, mut cx: Context) -> Value {
+    let end = reach.end
+    let d = c.ws.decl(id)
+    let k = at
+    match d.kind {
+        .Fn => return Value { next: k, callee: .Some(Member { decl: .Some(id) }) }
+        .Const => return Value { ty: c.ws.subst(d.ty, Bindings {}, .Some(id)), next: k }
+        .Struct | .Enum | .Type => {}
+        _ => return Value { next: k }
+    }
+    let args: Vec<Type> = []
+    if c.word(k) is .Less && skip_angles(c.ts, k, end, false) is .Some(close) {
+        args = parse_types(c.text, c.ts, k + 1, close - 1)
+        k = close
+    }
+    let bare = args.len() == 0
+    let ty = Type.path("$path", args)
+    if d.kind is .Enum && c.word(k) is .Dot && variant_of(d, c.str(k + 1)) is .Some(v) {
+        k += 2
+        if c.word(k) is .Less { k = std.num.max(skip_angles(c.ts, k, end, false) ?? 0, k) }
+        let takes = c.word(k) is .OpenParen || (c.word(k) is .OpenBrace && !reach.head)
+        if takes && !c.is_first(k) {
+            let close = skip(c.ts, k, end)
+            if bare && d.type_params.len() > 0 {
+                let sub = Bindings {}
+                if c.word(k) is .OpenParen && d.variants[v].fields.len() > 0 {
+                    let given = c.value(k + 1, reach.inner(close - 1), mut cx).ty
+                    unify(d.variants[v].fields[0].ty, given, d, mut sub)
+                }
+                ty.parts = [bound_type(sub, p.name) for p in d.type_params]
+            }
+            k = close
+        }
+        return Value { ty, next: k }
+    }
+    if d.kind is .Struct && c.word(k) is .OpenBrace && !c.is_first(k) && !reach.head {
+        if bare { ty.parts = [Type.unknown() for _ in d.type_params] }
+        return Value { ty, next: skip(c.ts, k, end) }
+    }
+    if d.kind is .Type && c.word(k) is .OpenParen { return Value { ty, next: skip(c.ts, k, end) } }
+    if c.word(k) is .Dot && c.is_name(k + 1) && c.ws.method(ty, cx.site(), c.str(k + 1)) is .Some(m) {
+        return Value { next: k + 2, callee: .Some(Member { decl: .Some(m), self_type: ty }) }
+    }
+    Value { next: k }
+}
+
+priv fn bound_type(sub: Bindings, name: str) -> Type { if sub.find(name) is .Some(i) { sub.types[i].clone() } else { Type.unknown() } }
+
+/// `tag"..."` runs `tag.begin(..)`, then the builder's `finish`.
+priv fn Code.tagged(c: Code, tag: str, cx: Context) -> Type {
+    let .Some(begin) = c.ws.resolve("$tag.begin", cx.ns) else { return Type.unknown() }
+    let builder = c.ws.subst(c.ws.decl(begin).ret, Bindings {}, .Some(begin))
+    let .Some(finish) = c.ws.method(builder, cx.site(), "finish") else { return Type.unknown() }
+    c.ws.subst(c.ws.decl(finish).ret, Bindings {}, .Some(finish))
+}
+
+priv fn Code.postfix(c: Code, move first: Value, start: u64, reach: Reach, mut cx: Context) -> Value {
+    let end = reach.end
+    let v = first
+    loop {
+        let i = v.next
+        if i >= end || i >= c.ts.len() { break }
+        let t = c.ts[i]
+        if t.word is .Dot {
+            if i + 1 >= end || i + 1 >= c.ts.len() || !(c.ts[i + 1].kind is .Name | .Number) { break }
+            let name = c.str(i + 1)
+            // ` .Variant` after a space starts a new value.
+            if c.ts[i - 1].e < t.s && (t.breaks == 0 || starts_upper(name)) { break }
+            v.callee = .None
+            let found: Option<Member> = if v.ty.is_unknown() { .None } else { c.member_of(v.ty, name, cx) }
+            v.ty = Type.unknown()
+            if found is .Some(m) {
+                v.ty = m.ty.clone()
+                if m.decl is .Some(_) || m.builtin { v.callee = .Some(m) }
+            }
+            v.next = i + 2
+            continue
+        }
+        let args: Vec<Type> = []
+        let j = i
+        if t.word is .Less && t.breaks == 0 && skip_angles(c.ts, i, end, false) is .Some(close) && c.word(close) is .OpenParen | .OpenBrace {
+            args = parse_types(c.text, c.ts, i + 1, close - 1)
+            j = close
+        }
+        if j < end && c.word(j) is .OpenParen && !c.is_first(j) {
+            let close = skip(c.ts, j, end)
+            v.ty = c.call(v, args, j, .Some(close), reach.depth, mut cx)
+            v.fails = c.failure(v.callee)
+            v.errors = []
+            if v.fails is .Yes && v.callee is .Some(m) && m.decl is .Some(id) && c.ws.decl(id).fails is .Some(row) {
+                v.errors = [c.ws.subst(Type.named(e), Bindings {}, .Some(id)) for e in row.names]
+            }
+            v.callee = .None
+            v.next = close
+            // A trailing closure belongs to the call.
+            if !reach.head && close < end && c.word(close) is .OpenBrace && !c.is_first(close) { v.next = skip(c.ts, close, end) }
+            continue
+        }
+        if c.word(j) is .OpenBrace && !c.is_first(j) && !reach.head && v.callee is .Some(m) && m.decl is .Some(_) && c.closure_header(j, end) is .Some(_) {
+            v.ty = c.call(v, args, j, .None, reach.depth, mut cx)
+            v.fails = c.failure(v.callee)
+            v.callee = .None
+            v.next = skip(c.ts, j, end)
+            continue
+        }
+        if t.word is .OpenBracket && t.breaks == 0 && i > start {
+            let close = skip(c.ts, i, end)
+            let text = c.ws.head(v.ty, Site { scope: "" }) == "str"
+            if c.find(i + 1, close, .Range) is .Some(_) || c.find(i + 1, close, .RangeInclusive) is .Some(_) {
+                let item = c.ws.item_of(v.ty)
+                v.ty = if text { Type.named("str") } else if item.is_unknown() { item } else { Type.slice_of(item) }
+            } else {
+                v.ty = if text { Type.unknown() } else { c.ws.item_of(v.ty) }
+            }
+            v.next = close
+            continue
+        }
+        if t.word is .Question {
+            v.ty = c.handled(move v.ty, v.fails)
+            v.fails = .No
+            v.next = i + 1
+            continue
+        }
+        if t.word is .Catch && c.word(i + 1) is .OpenBrace {
+            v.ty = c.handled(move v.ty, v.fails)
+            v.fails = .No
+            v.next = skip(c.ts, i + 1, end)
+            continue
+        }
+        break
+    }
+    v
+}
+
+/// What `?`, `??` or `catch` leaves: a failing call keeps its `Option`, anything else is opened.
+priv fn Code.handled(c: Code, move ty: Type, fails: Failure) -> Type {
+    if fails is .Yes { return ty }
+    let head = c.ws.head(ty, Site { scope: "" })
+    if !(head == "std.Option" || head == "std.Result") { return ty }
+    if fails is .Maybe { Type.unknown() } else { part(ty, 0) }
+}
+
+/// Whether a call can fail. `fails E`, where no type is called `E`, depends on the closure passed.
+priv fn Code.failure(c: Code, callee: Option<Member>) -> Failure {
+    let .Some(m) = callee else { return .No }
+    let .Some(id) = m.decl else { return .No }
+    let .Some(row) = c.ws.decl(id).fails else { return .No }
+    if row.names.is_empty() { return .No }
+    for e in row.names {
+        let variable = (e.len() == 1 || (e.len() == 2 && e.byte(1) >= '0' && e.byte(1) <= '9')) && starts_upper(e)
+        if !variable || c.ws.resolve_from(e, c.ws.site_of(id)) is .Some(_) { return .Yes }
+    }
+    .Maybe
+}
+
+/// What the call at `open` gives. Its arguments end at `close`, or it has only a trailing closure.
+priv fn Code.call(c: Code, v: Value, args: [Type], open: u64, close: Option<u64>, depth: u64, mut cx: Context) -> Type {
+    let id: DeclId = match v.callee {
+        .Some(m) => {
+            if m.builtin { return m.ty.clone() }
+            let .Some(id) = m.decl else { return function_result(v.ty) }
+            id
+        }
+        .None => return function_result(v.ty)
+    }
+    let .Some(callee) = v.callee else { return Type.unknown() }
+    let d = c.ws.decl(id)
+    if !(d.kind is .Fn) { return Type.unknown() }
+    let sub = c.ws.receiver_bindings(callee)
+    for i in 0..std.num.min(args.len(), d.type_params.len()) { sub.set(d.type_params[i].name, args[i].clone()) }
+    let params: [Slot] = if callee.receiver.is_unknown() || d.params.len() == 0 { d.params } else { d.params[1..] }
+    if d.type_params.len() > 0 {
+        if close is .Some(shut) { c.arguments(id, params, open, shut, depth, mut sub, mut cx) }
+        let trailing: Option<u64> = if close is .Some(shut) { if c.word(shut) is .OpenBrace && !c.is_first(shut) { .Some(shut) } else { .None } } else { .Some(open) }
+        if trailing is .Some(at) && params.len() > 0 && params[params.len() - 1].ty.is_function() {
+            c.closure_result(params[params.len() - 1].ty, at, c.ts.len(), id, depth, mut sub, mut cx)
+        }
+    }
+    c.ws.subst(d.ret, sub, .Some(id))
+}
+
+priv fn function_result(ty: Type) -> Type { if ty.is_function() { ty.result().to_owned() } else { Type.unknown() } }
+
+/// Learns type parameters from the arguments of a call.
+priv fn Code.arguments(c: Code, id: DeclId, params: [Slot], open: u64, close: u64, depth: u64, mut sub: Bindings, mut cx: Context) {
+    let j = open + 1
+    let n: u64 = 0
+    while j + 1 < close {
+        if c.is_name(j) && c.word(j + 1) is .Colon { j += 2 }
+        if n < params.len() {
+            let want = params[n].ty
+            if want.is_function() && c.word(j) is .OpenBrace {
+                c.closure_result(want, j, close, id, depth, mut sub, mut cx)
+            } else if !want.is_unknown() {
+                let given = c.value(j, Reach { end: close - 1, depth: depth + 1 }, mut cx).ty
+                unify(want, given, c.ws.decl(id), mut sub)
+            }
+        }
+        j = c.comma(j, close - 1) + 1
+        n += 1
+    }
+}
+
+/// Reads `U` off the body of the closure that is passed for a parameter `T -> U`.
+priv fn Code.closure_result(c: Code, want: Type, i: u64, end: u64, id: DeclId, depth: u64, mut sub: Bindings, mut cx: Context) {
+    let .Some(header) = c.closure_header(i, end) else { return }
+    if want.result().is_unknown() { return }
+    let mark = cx.locals.len()
+    let takes = want.params()
+    for k in 0..header.names.len() {
+        let l = header.names[k].clone()
+        if l.ty.is_unknown() && k < takes.len() { l.ty = c.ws.subst(takes[k], sub, .Some(id)) }
+        cx.bind(l)
+    }
+    let given = c.tail_type(header.end + 1, skip(c.ts, i, end), depth, mut cx)
+    cx.leave(mark)
+    unify(want.result(), given, c.ws.decl(id), mut sub)
+}
+
+/// The value of a block: the type of its last statement.
+priv fn Code.block_type(c: Code, i: u64, reach: Reach, mut cx: Context) -> Type { c.tail_type(i + 1, skip(c.ts, i, reach.end), reach.depth, mut cx) }
+
+/// The type of the last statement between `from` and the brace at `close - 1`.
+priv fn Code.tail_type(c: Code, from: u64, close: u64, depth: u64, mut cx: Context) -> Type {
+    if depth > 12 || close < from + 2 { return Type.unknown() }
+    let last = from
+    let j = from
+    while j + 1 < close {
+        if j > from && (c.back(j, 1) is .Semicolon || (c.is_first(j) && !c.continues(j))) { last = j }
+        j = step(c.ts, j, close - 1)
+    }
+    let mark = cx.locals.len()
+    if last > from && last < c.ts.len() { c.walk(from, close - 1, c.ts[last].s, mut cx) }
+    let v = c.value(last, Reach { end: close - 1, depth: depth + 1 }, mut cx)
+    cx.leave(mark)
+    if v.next + 1 >= close { v.ty } else { Type.unknown() }
+}
+
+/// The type of the first arm that has one.
+priv fn Code.match_type(c: Code, i: u64, reach: Reach, subject: Type, mut cx: Context) -> Type {
+    let close = skip(c.ts, i, reach.end)
+    let start = i + 1
+    let j = i + 1
+    while j + 1 < close {
+        if !(c.word(j) is .FatArrow) {
+            j = step(c.ts, j, close)
+            continue
+        }
+        let mark = cx.locals.len()
+        let names = c.pattern(start, j, subject, cx)
+        cx.bind_all(names)
+        let block = c.word(j + 1) is .OpenBrace && c.closure_header(j + 1, close) is .None
+        let v = if block {
+            Value { ty: c.block_type(j + 1, Reach { end: close, depth: reach.depth + 1 }, mut cx), next: skip(c.ts, j + 1, close) }
+        } else {
+            c.value(j + 1, reach.inner(close - 1), mut cx)
+        }
+        cx.leave(mark)
+        if !v.ty.is_unknown() { return v.ty }
+        j = std.num.max(v.next, j + 1)
+        if c.word(j) is .Comma { j += 1 }
+        start = j
+    }
+    Type.unknown()
+}

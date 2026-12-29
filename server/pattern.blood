@@ -1,0 +1,210 @@
+/// Patterns: which names they bind, and to what.
+namespace server
+
+/// The names that the pattern in tokens `from..end` binds when it is matched with a value of type `ty`.
+pub fn Code.pattern(c: Code, from: u64, end: u64, ty: Type, cx: Context) -> Vec<Local> {
+    let names: Vec<Local> = []
+    c.bind_pattern(from, end, ty, cx, 0, mut names)
+    names
+}
+
+/// `.A(x) | .B(x)` binds one `x`: the first place stands for all of them.
+priv fn add_name(mut names: Vec<Local>, move local: Local) {
+    if names.find_index({ l => l.name == local.name }) is .Some(i) { names[i].also.push(local.s) } else { names.push(local) }
+}
+
+priv fn Code.bind_pattern(c: Code, from: u64, end: u64, ty: Type, cx: Context, depth: u64, mut names: Vec<Local>) {
+    if depth > MAX_DEPTH { return }
+    let i = from
+    while i < end && i < c.ts.len() {
+        let t = c.ts[i]
+        if t.word is .If { return }
+        if t.word is .OpenParen {
+            let close = skip(c.ts, i, end)
+            let n: u64 = 0
+            let j = i + 1
+            while j + 1 < close {
+                let e = c.comma(j, close - 1)
+                let item = if ty.shape is .Tuple && n < ty.parts.len() { ty.parts[n].clone() } else { Type.unknown() }
+                c.bind_pattern(j, e, item, cx, depth + 1, mut names)
+                j = e + 1
+                n += 1
+            }
+            i = close
+            continue
+        }
+        if t.word is .Mut | .Move | .View || !(t.kind is .Name || t.word is .Dot) {
+            i += 1
+            continue
+        }
+        // A path: `.Some`, `Option.Some`, `demo.Bad`, or a lone name that binds.
+        let j = i
+        while j < end && (c.is_name(j) || c.word(j) is .Dot) && !(j > i && c.is_name(j) && c.is_name(j - 1)) { j += 1 }
+        if j < end && c.word(j) is .OpenParen | .OpenBrace {
+            c.bind_fields(i, j, end, ty, cx, depth, mut names)
+            i = skip(c.ts, j, end)
+            continue
+        }
+        if j == i + 1 && binds(c.str(i)) && !t.word.is_keyword() { add_name(mut names, c.local(i, ty.clone())) }
+        i = j
+    }
+}
+
+/// Whether a lone name in a pattern is a new one, rather than a variant or `_`.
+priv fn binds(name: str) -> bool {
+    let first = name.byte(0)
+    name != "_" && ((first >= 'a' && first <= 'z') || first == '_') && !name.starts_with("r#")
+}
+
+/// `Path(a, b)` or `Path { a, b: c }`, with the path from `i` to the bracket at `open`.
+priv fn Code.bind_fields(c: Code, i: u64, open: u64, end: u64, ty: Type, cx: Context, depth: u64, mut names: Vec<Local>) {
+    let close = skip(c.ts, open, end)
+    let path = c.path(i, open)
+    let (before, name) = split_name(path)
+    let owner: Option<DeclId> = .None
+    if !path.starts_with(".") && c.ws.resolve(path, cx.ns) is .Some(id) && c.ws.decl(id).kind is .Struct { owner = .Some(id) }
+    if owner is .None { owner = c.ws.type_decl(ty, cx.site()) }
+    if owner is .None && !before.is_empty() { owner = c.ws.resolve(before, cx.ns) }
+    let variant: Option<u64> = if owner is .Some(id) { variant_of(c.ws.decl(id), name) } else { .None }
+    let sub = if owner is .Some(id) && !ty.is_unknown() { bind_params(c.ws.decl(id), ty) } else { Bindings {} }
+    let n: u64 = 0
+    let k = open + 1
+    while k + 1 < close {
+        let e = c.comma(k, close - 1)
+        if c.word(open) is .OpenParen {
+            let item = if owner is .Some(id) && n < c.ws.decl(id).slots(variant).len() { c.ws.subst(c.ws.decl(id).slots(variant)[n].ty, sub, owner) } else { Type.unknown() }
+            c.bind_pattern(k, e, item, cx, depth + 1, mut names)
+            n += 1
+        } else if c.is_name(k) {
+            let item = if owner is .Some(id) { c.field_type(id, variant, k, sub) } else { Type.unknown() }
+            if c.word(k + 1) is .Colon && k + 1 < e {
+                c.bind_pattern(k + 2, e, item, cx, depth + 1, mut names)
+            } else if !c.ts[k].word.is_keyword() {
+                add_name(mut names, Local { shorthand: true, ..c.local(k, item) })
+            }
+        }
+        k = e + 1
+    }
+}
+
+/// The type of the field that token `k` names.
+priv fn Code.field_type(c: Code, id: DeclId, variant: Option<u64>, k: u64, sub: Bindings) -> Type {
+    let fields = c.ws.decl(id).slots(variant)
+    let .Some(f) = fields.find_index({ f => f.name == c.str(k) }) else { return Type.unknown() }
+    c.ws.subst(fields[f].ty, sub, .Some(id))
+}
+
+/// Binds what the `for` inside a list binds: `[f(x) for x in xs]`.
+pub fn Code.comprehension(c: Code, i: u64, to: u64, mut cx: Context) {
+    let close = skip(c.ts, i, to)
+    let j = i + 1
+    while j + 1 < close {
+        if c.word(j) is .For {
+            let .Some(kw) = c.find(j + 1, close, .In) else { return }
+            let source = c.expr(kw + 1, close - 1, mut cx).ty
+            let colon = c.find(j + 1, kw, .Colon)
+            let item = if colon is .Some(k) { parse_type(c.text, c.ts, k + 1, kw).0 } else { c.ws.item_of(source) }
+            let names = c.pattern(j + 1, colon ?? kw, item, cx)
+            cx.bind_all(names)
+            return
+        }
+        j = step(c.ts, j, close)
+    }
+}
+
+/// The names before the arrow of `{ a, b => ... }`, and where that arrow is.
+pub struct Header {
+    pub names: Vec<Local>
+    pub end: u64
+}
+
+/// Nothing when the brace at `i` opens something else.
+pub fn Code.closure_header(c: Code, i: u64, to: u64) -> Option<Header> {
+    let names: Vec<Local> = []
+    let j = i + 1
+    if c.word(j) is .FatArrow { return .Some(Header { names, end: j }) }
+    // `{ (a: A) -> B => ... }`
+    let close: u64 = 0
+    if c.word(j) is .OpenParen {
+        close = skip(c.ts, j, to)
+        if !(c.word(close) is .Arrow) { return .None }
+        j += 1
+    }
+    let n: u64 = 0
+    while j < to && j < c.ts.len() && n < 40 {
+        if close > 0 && j + 1 >= close {
+            let (_, end) = parse_type(c.text, c.ts, close + 1, to)
+            return if c.word(end) is .FatArrow { .Some(Header { names, end }) } else { .None }
+        }
+        while c.word(j) is .Mut | .Move { j += 1 }
+        if !c.is_name(j) { return .None }
+        let l = c.local(j, Type.unknown())
+        j += 1
+        if c.word(j) is .Colon {
+            let (ty, next) = parse_type(c.text, c.ts, j + 1, to)
+            l.ty = ty
+            l.annotated = true
+            j = next
+        }
+        names.push(l)
+        if c.word(j) is .FatArrow { return .Some(Header { names, end: j }) }
+        if c.word(j) is .Comma {
+            j += 1
+        } else if close == 0 || j + 1 < close {
+            return .None
+        }
+        n += 1
+    }
+    .None
+}
+
+/// The types that the callee gives the closure which opens at `i`. Empty when that is not known.
+pub fn Code.closure_params(c: Code, i: u64, mut cx: Context) -> Vec<Type> {
+    let before = c.back(i, 1)
+    // The bracket or brace right after the callee, and which argument the closure is unless it trails the call.
+    let call_end = i
+    let arg: Option<u64> = .None
+    if before is .OpenParen | .Comma {
+        let .Some(open) = enclosing(c.ts, i) else { return [] }
+        if !(c.word(open) is .OpenParen) { return [] }
+        call_end = open
+        arg = .Some(arg_index(c.ts, open, i))
+    } else if before is .CloseParen {
+        call_end = c.paren_before(i - 1) ?? i
+    }
+    let .Some(callee) = c.callee(call_end, mut cx) else { return [] }
+    let .Some(id) = callee.decl else { return [] }
+    let d = c.ws.decl(id)
+    let params: [Slot] = if callee.receiver.is_unknown() || d.params.len() == 0 { d.params } else { d.params[1..] }
+    let which = arg ?? params.len() - std.num.min(params.len(), 1)
+    if which >= params.len() || !params[which].ty.is_function() { return [] }
+    let sub = c.ws.receiver_bindings(callee)
+    if d.type_params.len() > 0 && c.word(call_end) is .OpenParen {
+        // Arguments before the closure fix the type parameters.
+        let stop = if arg is .Some(_) { i } else { skip(c.ts, call_end, c.ts.len()) - 1 }
+        let j = call_end + 1
+        let n: u64 = 0
+        while j < stop && (arg is .None || n < which) {
+            if c.is_name(j) && c.word(j + 1) is .Colon { j += 2 }
+            if n < params.len() && !params[n].ty.is_function() {
+                let given = c.expr(j, stop, mut cx).ty
+                unify(params[n].ty, given, d, mut sub)
+            }
+            j = c.comma(j, stop) + 1
+            n += 1
+        }
+    }
+    [c.ws.subst(t, sub, .Some(id)) for t in params[which].ty.params()]
+}
+
+/// Position of token `i` among the entries after the bracket at `b`.
+pub fn arg_index(ts: [Token], b: u64, i: u64) -> u64 {
+    let end = std.num.min(i, ts.len())
+    let n: u64 = 0
+    let j = b + 1
+    while j < end {
+        if ts[j].word is .Comma { n += 1 }
+        j = step(ts, j, end)
+    }
+    n
+}

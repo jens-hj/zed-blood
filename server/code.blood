@@ -1,0 +1,266 @@
+/// Finding one's way in the tokens of a file.
+namespace server
+
+/// Tokens, and what it takes to make sense of them.
+@derive(Copy)
+pub struct Code {
+    pub ws: view Workspace
+    pub file: u64
+    pub text: view str
+    /// Those of the file, or only the ones in the holes of a string.
+    pub ts: [Token]
+    pub hole: bool = false
+}
+
+/// The code of a file. See `Workspace.prepare`.
+pub fn Workspace.code(ws: Workspace, file: u64, content: Content) -> Code { Code { ws, file, text: ws.files[file].text, ts: content.code } }
+
+@inline
+pub fn Code.word(c: Code, i: u64) -> Word { word_at(c.ts, i) }
+
+/// The word `n` tokens before `i`.
+@inline
+pub fn Code.back(c: Code, i: u64, n: u64) -> Word { if i >= n { word_at(c.ts, i - n) } else { .End } }
+
+@inline
+pub fn Code.is_name(c: Code, i: u64) -> bool { is_name(c.ts, i) }
+
+/// Whether token `i` is a name that is no word of the language.
+pub fn Code.is_plain_name(c: Code, i: u64) -> bool { is_name(c.ts, i) && !c.ts[i].word.is_keyword() }
+
+/// Whether token `i` is the first on its line.
+@inline
+pub fn Code.is_first(c: Code, i: u64) -> bool { i < c.ts.len() && c.ts[i].breaks > 0 }
+
+pub fn Code.str(c: Code, i: u64) -> view str { if i < c.ts.len() { c.text[c.ts[i].s..c.ts[i].e] } else { c.text[..0] } }
+
+/// The path that tokens `from..to` spell.
+pub fn Code.path(c: Code, from: u64, to: u64) -> str {
+    let out = ""
+    for i in from..to { out.push(c.str(i)) }
+    out
+}
+
+/// Whether tokens `from..to` are names with dots between them.
+pub fn Code.is_path(c: Code, from: u64, to: u64) -> bool {
+    for i in from..to {
+        let fits = if (i - from) % 2 == 1 { c.word(i) is .Dot } else { c.is_name(i) }
+        if !fits { return false }
+    }
+    true
+}
+
+/// The innermost item of the file that holds an offset.
+pub fn Code.decl_at(c: Code, at: u64) -> Option<DeclId> {
+    let best: Option<u64> = .None
+    let decls = c.ws.files[c.file].own()
+    for i in 0..decls.len() {
+        if decls[i].span.s <= at && at <= decls[i].span.e {
+            if !(best is .Some(b) && decls[i].span.s < decls[b].span.s) { best = .Some(i) }
+        }
+    }
+    if best is .Some(index) { .Some(DeclId { file: c.file, index }) } else { .None }
+}
+
+/// The first token that ends after an offset.
+pub fn Code.index_at(c: Code, at: u64) -> u64 { std.slice.partition_point(c.ts) { t => t.e <= at } }
+
+/// The bracket around token `i`.
+pub fn enclosing(ts: [Token], i: u64) -> Option<u64> {
+    let depth: u64 = 0
+    let j = std.num.min(i, ts.len())
+    while j > 0 {
+        j -= 1
+        if ts[j].word.closes() {
+            depth += 1
+        } else if ts[j].word.opens() {
+            if depth == 0 { return .Some(j) }
+            depth -= 1
+        }
+    }
+    .None
+}
+
+/// The last `<` whose partner is the `>` at `i`.
+pub fn Code.angle_before(c: Code, i: u64) -> Option<u64> { c.partner_before(i, .Less) }
+
+/// The `(` whose partner is the `)` at `i`.
+pub fn Code.paren_before(c: Code, i: u64) -> Option<u64> { c.partner_before(i, .OpenParen) }
+
+/// The bracket of kind `open` that token `i` closes.
+priv fn Code.partner_before(c: Code, i: u64, open: Word) -> Option<u64> {
+    let shut = c.word(i)
+    let depth: u64 = 0
+    let j = i + 1
+    while j > 0 {
+        j -= 1
+        if c.ts[j].word == shut {
+            depth += 1
+        } else if c.ts[j].word == open {
+            depth -= 1
+            if depth == 0 { return .Some(j) }
+        }
+    }
+    .None
+}
+
+/// Index of the first `what` at this bracket depth, stopping where the statement ends.
+pub fn Code.find(c: Code, from: u64, end: u64, what: Word) -> Option<u64> {
+    let i = from
+    let n: u64 = 0
+    while i < end && i < c.ts.len() && n < 400 {
+        let w = c.ts[i].word
+        if w == what { return .Some(i) }
+        if w is .CloseParen | .CloseBracket | .CloseBrace | .Semicolon { return .None }
+        if w is .Let && n > 0 { return .None }
+        i = step(c.ts, i, end)
+        n += 1
+    }
+    .None
+}
+
+/// Index of the comma at this bracket depth, or `end`.
+pub fn Code.comma(c: Code, from: u64, end: u64) -> u64 {
+    let i = from
+    while i < end && !(c.word(i) is .Comma) { i = step(c.ts, i, end) }
+    i
+}
+
+/// Walks back from `end` over one postfix chain: `a.b(c)[d]?.e`.
+pub fn Code.chain_start(c: Code, end: u64) -> u64 {
+    // The token looked at is the one before `i`.
+    let i = end
+    loop {
+        if i == 0 || i > c.ts.len() { return i }
+        let t = c.ts[i - 1]
+        if t.word is .Question {
+            i -= 1
+        } else if t.word is .CloseParen | .CloseBracket | .CloseBrace | .Greater {
+            let open: Word = match t.word {
+                .CloseParen => .OpenParen
+                .CloseBracket => .OpenBracket
+                .CloseBrace => .OpenBrace
+                _ => .Less
+            }
+            let .Some(j) = c.partner_before(i - 1, open) else { return i - 1 }
+            if !c.is_attached(j, t.word) { return if t.word is .Greater { end - 1 } else { j } }
+            i = j
+        } else if t.kind is .Mark {
+            return i
+        } else if t.tagged {
+            i -= 1
+        } else if c.back(i, 2) is .Dot {
+            if !c.is_member_dot(i - 2) { return i - 2 }
+            i -= 2
+        } else {
+            return i - 1
+        }
+    }
+}
+
+/// Whether the bracket at `j`, which `shut` closes, carries on what stands before it.
+priv fn Code.is_attached(c: Code, j: u64, shut: Word) -> bool {
+    if j == 0 || c.ts[j].breaks > 0 { return false }
+    let before = c.ts[j - 1]
+    if before.kind is .Name { return !before.word.is_keyword() || before.word is .SelfValue }
+    if shut is .CloseBrace { return before.word is .CloseParen | .Greater }
+    before.kind is .Text || before.word is .CloseParen | .CloseBracket | .Greater | .Question
+}
+
+/// Whether the dot at `j` follows a value, rather than starting a `.Variant`.
+priv fn Code.is_member_dot(c: Code, j: u64) -> bool {
+    if j == 0 { return false }
+    let before = c.ts[j - 1]
+    let spaced = before.e < c.ts[j].s && (c.ts[j].breaks == 0 || starts_upper(c.str(j + 1)))
+    if spaced { return false }
+    match before.kind {
+        .Name => !before.word.is_keyword() || before.word is .SelfValue | .SelfType
+        .Mark => before.word is .CloseParen | .CloseBracket | .CloseBrace | .Question | .Greater
+        _ => true
+    }
+}
+
+/// The end of the pattern at `i`: where its header or arm goes on.
+pub fn Code.pattern_end(c: Code, from: u64, to: u64) -> u64 {
+    let i = from
+    let first = true
+    while i < to && i < c.ts.len() {
+        let t = c.ts[i]
+        if t.kind is .Mark {
+            if t.word is .OpenBrace && !(i > 0 && c.is_name(i - 1) && c.is_fields(i, to)) { return i }
+            if t.word.opens() {
+                i = skip(c.ts, i, to)
+                first = false
+                continue
+            }
+            if !(t.word is .Dot | .Bar | .Range) { return i }
+        } else if t.breaks > 0 && !first && !(c.back(i, 1) is .Bar) {
+            return i
+        } else if t.word is .Else | .Is {
+            return i
+        }
+        first = false
+        i += 1
+    }
+    i
+}
+
+/// `{ a, b: c, .. }` directly followed by more header holds a pattern's fields. Otherwise it is the block.
+priv fn Code.is_fields(c: Code, i: u64, to: u64) -> bool {
+    let close = skip(c.ts, i, to)
+    for j in i + 1..std.num.max(close, i + 2) - 1 {
+        let t = c.ts[j]
+        let fits = match t.kind {
+            .Name => !t.word.is_keyword()
+            .Number | .Text => true
+            .Mark => t.word is .Comma | .Colon | .Bar | .OpenParen | .CloseParen | .Dot | .OpenBrace | .CloseBrace | .Range
+            _ => false
+        }
+        if !fits { return false }
+    }
+    c.word(close) is .OpenBrace | .And | .Or | .CloseParen | .Bar
+}
+
+/// The other end of `|a, b|` when that is what opens at `i`.
+pub fn Code.pipe_closure(c: Code, i: u64, to: u64) -> Option<u64> {
+    if i > 0 {
+        let before = c.back(i, 1)
+        let fits = before is .OpenParen | .Comma | .Assign | .OpenBrace | .FatArrow || (before is .CloseParen && c.word(i + 2) is .Colon)
+        if !fits { return .None }
+    }
+    for j in i + 1..std.num.min(to, i + 30) {
+        if c.word(j) is .Bar { return .Some(j) }
+    }
+    .None
+}
+
+/// Whether token `i`, first on its line, carries on the expression before it.
+pub fn Code.continues(c: Code, i: u64) -> bool {
+    if c.word(i) is .Dot | .Question | .CloseParen | .CloseBracket | .CloseBrace | .Comma | .Default | .Plus | .Star | .Slash | .Else |
+        .Catch { return true }
+    let before = c.back(i, 1)
+    c.word(i).compares() || (i > 0 && before.compares() && !(before is .Is)) || before.computes() || before.assigns() || before is .Default | .Dot | .Arrow
+}
+
+/// Whether this makes a `bool` of what is on either side.
+pub fn Word.compares(w: Word) -> bool {
+    match w {
+        .Equal | .NotEqual | .Less | .Greater | .LessEqual | .GreaterEqual | .And | .Or | .Is => true
+        _ => false
+    }
+}
+
+pub fn Word.computes(w: Word) -> bool {
+    match w {
+        .Plus | .Minus | .Star | .Slash | .Percent | .Amp | .Bar | .Caret => true
+        _ => false
+    }
+}
+
+pub fn Word.assigns(w: Word) -> bool {
+    match w {
+        .Assign | .PlusAssign | .MinusAssign | .StarAssign | .SlashAssign | .PercentAssign | .AmpAssign | .BarAssign | .CaretAssign |
+            .ShiftLeftAssign => true
+        _ => false
+    }
+}

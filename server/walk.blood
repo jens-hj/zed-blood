@@ -1,0 +1,301 @@
+/// Walking through the body of a function, to know which names are in scope where.
+namespace server
+
+/// A bracket that is open.
+priv struct Frame {
+    /// How many names were in scope before it.
+    names: u64
+    /// Whether it holds the arms of a `match` on this.
+    arms: bool = false
+    subject: Type = Type.unknown()
+}
+
+/// A brace further on, and what it opens.
+priv struct Body {
+    at: u64
+    arms: bool = false
+    subject: Type = Type.unknown()
+    names: Vec<Local> = []
+}
+
+/// Something that counts from an offset on.
+priv struct Later {
+    from: u64
+    names: Vec<Local> = []
+    body: Option<Body> = .None
+}
+
+/// A walk past some offsets, in order.
+priv struct Walk {
+    stops: [u64]
+    next: u64 = 0
+    stack: Vec<Frame> = []
+    body: Option<Body> = .None
+    later: Vec<Later> = []
+}
+
+/// Whether a stop is after `s` and not after `e`.
+priv fn Walk.stops_within(w: Walk, s: u64, e: u64) -> bool {
+    let n = w.next
+    while n < w.stops.len() && w.stops[n] <= s { n += 1 }
+    n < w.stops.len() && w.stops[n] <= e
+}
+
+/// Whether the brace at `i` is the one that a word before it has announced.
+priv fn Walk.opens_at(w: Walk, i: u64) -> bool { if w.body is .Some(b) { b.at == i } else { false } }
+
+/// Makes good on what counts from before `at` on.
+priv fn Walk.catch_up(mut w: Walk, at: u64, mut cx: Context) {
+    if w.later.len() == 0 { return }
+    let waiting = std.mem.take(mut w.later)
+    for l in move waiting {
+        if l.from < at {
+            cx.bind_all(l.names)
+            if l.body is .Some(_) { w.body = l.body }
+        } else {
+            w.later.push(l)
+        }
+    }
+}
+
+/// The walk has come to `at`: whoever waits for a stop up to there sees what is in scope.
+priv fn Walk.reach(mut w: Walk, at: u64, mut cx: Context, visit: (u64, mut Context) -> ()) {
+    while w.next < w.stops.len() && w.stops[w.next] <= at {
+        let stop = w.stops[w.next]
+        w.catch_up(stop, mut cx)
+        let mark = cx.locals.len()
+        visit(stop, mut cx)
+        cx.leave(mark)
+        w.next += 1
+    }
+    w.catch_up(at + 1, mut cx)
+}
+
+/// Brings into scope what is there at an offset further on in a body.
+pub fn Code.walk(c: Code, from: u64, to: u64, at: u64, mut cx: Context) {
+    c.walk_past(from, to, [at], at, mut cx, { _, mut _ => }, { _, _, _ => })
+}
+
+/// Walks tokens `from..to` up to an offset. `visit` hears of each stop, and `on_let` of each `let` with one name: the tokens
+/// from the second to the third are its value.
+pub fn Code.walk_past(c: Code, from: u64, to: u64, stops: [u64], at: u64, mut cx: Context, visit: (u64, mut Context) -> (), on_let: (Local, u64, u64) -> ()) {
+    let w = Walk { stops }
+    let i = from
+    while i < to && i < c.ts.len() && c.ts[i].s < at {
+        w.reach(c.ts[i].s, mut cx, visit)
+        i = if c.ts[i].kind is .Mark { c.walk_mark(i, from, to, at, mut w, mut cx) } else { c.walk_name(i, to, at, mut w, mut cx, visit, on_let) } + 1
+    }
+    w.reach(at, mut cx, visit)
+}
+
+/// Takes in a punctuation token. Returns the last token it dealt with.
+priv fn Code.walk_mark(c: Code, i: u64, from: u64, to: u64, at: u64, mut w: Walk, mut cx: Context) -> u64 {
+    let t = c.ts[i]
+    match t.word {
+        .OpenBrace => {
+            if w.opens_at(i) {
+                let body = std.mem.take(mut w.body) ?? Body { at: i }
+                w.stack.push(Frame { names: cx.locals.len(), arms: body.arms, subject: body.subject.clone() })
+                cx.bind_all(body.names)
+                return i
+            }
+            w.stack.push(Frame { names: cx.locals.len() })
+            let .Some(header) = c.closure_header(i, to) else { return i }
+            let types = c.closure_params(i, mut cx)
+            for k in 0..header.names.len() {
+                let l = header.names[k].clone()
+                if l.ty.is_unknown() && k < types.len() { l.ty = types[k].clone() }
+                cx.bind(l)
+            }
+            if header.end < to && c.ts[header.end].s < at && !w.stops_within(t.s, c.ts[header.end].s) { return header.end }
+        }
+        .OpenParen | .OpenBracket => {
+            w.stack.push(Frame { names: cx.locals.len() })
+            if t.word is .OpenBracket { c.comprehension(i, to, mut cx) }
+        }
+        .CloseBrace | .CloseParen | .CloseBracket => if (try w.stack.pop()).ok() is .Some(top) { cx.leave(top.names) }
+        .FatArrow => {
+            let n = w.stack.len()
+            if n > 0 && w.stack[n - 1].arms {
+                cx.leave(w.stack[n - 1].names)
+                let names = c.pattern(c.arm_start(i, from), i, w.stack[n - 1].subject, cx)
+                cx.bind_all(names)
+            }
+        }
+        .Bar => if c.pipe_closure(i, to) is .Some(close) {
+            let j = i + 1
+            while j < close {
+                if c.is_name(j) && !(c.word(j) is .Mut | .Move) {
+                    let l = c.local(j, Type.unknown())
+                    if c.word(j + 1) is .Colon {
+                        let (ty, next) = parse_type(c.text, c.ts, j + 2, close)
+                        l.ty = ty
+                        j = next
+                    }
+                    cx.bind(l)
+                    while j < close && !(c.word(j) is .Comma) { j += 1 }
+                }
+                j += 1
+            }
+            return close
+        }
+        _ => {}
+    }
+    i
+}
+
+/// Where the pattern of the arm begins whose arrow is at `i`.
+priv fn Code.arm_start(c: Code, i: u64, from: u64) -> u64 {
+    let a = i
+    let depth: u64 = 0
+    while a > from + 1 {
+        let t = c.ts[a - 1]
+        if t.word.closes() {
+            if depth == 0 && t.word is .CloseBrace && a < i && c.ts[a].breaks > 0 { return a }
+            depth += 1
+        } else if t.word.opens() {
+            if depth == 0 { return a }
+            depth -= 1
+        } else if t.word is .Comma && depth == 0 {
+            return a
+        }
+        a -= 1
+        if t.breaks > 0 && depth == 0 { return a }
+    }
+    a
+}
+
+/// Takes in a word. Returns the last token it dealt with.
+priv fn Code.walk_name(c: Code, i: u64, to: u64, at: u64, mut w: Walk, mut cx: Context, visit: (u64, mut Context) -> (), on_let: (Local, u64, u64) -> ()) -> u64 {
+    if c.back(i, 1) is .Dot { return i }
+    match c.ts[i].word {
+        .Let => return c.walk_let(i, to, mut w, mut cx, visit, on_let)
+        .For => {
+            let .Some(kw) = c.find(i + 1, to, .In) else { return i }
+            let e = if c.word(kw + 1) is .Mut | .Move { kw + 2 } else { kw + 1 }
+            let source = c.head_expr(e, to, mut cx)
+            let colon = c.find(i + 1, kw, .Colon)
+            let item = if colon is .Some(k) { parse_type(c.text, c.ts, k + 1, kw).0 } else { c.ws.item_of(source.ty) }
+            let names = c.pattern(i + 1, colon ?? kw, item, cx)
+            if c.find(source.next, to, .OpenBrace) is .Some(open) { w.body = .Some(Body { at: open, names }) }
+            return kw
+        }
+        .Match => {
+            let s = if c.word(i + 1) is .Move | .Mut { i + 2 } else { i + 1 }
+            let source = c.head_expr(s, to, mut cx)
+            let open: Option<u64> = if c.word(source.next) is .OpenBrace { .Some(source.next) } else { c.find(source.next, to, .OpenBrace) }
+            if open is .Some(b) && !w.opens_at(b) { w.body = .Some(Body { at: b, arms: true, subject: source.ty }) }
+        }
+        .Catch => if c.word(i + 1) is .OpenBrace { w.body = .Some(Body { at: i + 1, arms: true }) }
+        .Provide => if c.word(i + 1) is .OpenBrace { w.body = .Some(Body { at: i + 1 }) }
+        .Is => {
+            let start = c.chain_start(i)
+            let subject = if start < i { c.expr(start, i, mut cx).ty } else { Type.unknown() }
+            let end = c.pattern_end(i + 1, to)
+            let names = c.pattern(i + 1, end, subject, cx)
+            cx.bind_all(names)
+            return end - 1
+        }
+        .Loop => if c.word(i + 1) is .OpenParen { return c.walk_loop(i, to, at, mut w, mut cx) }
+        _ => {}
+    }
+    i
+}
+
+priv fn Code.walk_let(c: Code, i: u64, to: u64, mut w: Walk, mut cx: Context, visit: (u64, mut Context) -> (), on_let: (Local, u64, u64) -> ()) -> u64 {
+    let .Some(eq) = c.find(i + 1, to, .Assign) else { return i }
+    let colon = c.find(i + 1, eq, .Colon)
+    let end = colon ?? eq
+    let value = c.expr(eq + 1, to, mut cx)
+    let ty = if colon is .Some(k) { parse_type(c.text, c.ts, k + 1, eq).0 } else { value.ty.clone() }
+    let last = c.ts[std.num.min(value.next, to) - 1]
+    let p = i + 1
+    while c.word(p) is .Mut | .Assert { p += 1 }
+    let names: Vec<Local> = []
+    if end == p + 1 && c.is_name(p) {
+        let l = Local { annotated: colon is .Some(_), ..c.local(p, ty) }
+        on_let(l, eq + 1, value.next)
+        if l.name != "_" { names.push(l) }
+    } else {
+        names = c.pattern(p, end, ty, cx)
+    }
+    // What a `let` binds is not known in its own value.
+    if w.stops_within(c.ts[eq].s, last.e) {
+        w.catch_up(c.ts[eq].s + 1, mut cx)
+        let mark = cx.locals.len()
+        cx.bind_all(names)
+        w.reach(c.ts[eq].s, mut cx, visit)
+        cx.leave(mark)
+        w.later.push(Later { from: last.e, names })
+    } else {
+        cx.bind_all(names)
+    }
+    eq
+}
+
+/// `loop (i: u64 = 0, n = 1) { .. }`
+priv fn Code.walk_loop(c: Code, i: u64, to: u64, at: u64, mut w: Walk, mut cx: Context) -> u64 {
+    let close = skip(c.ts, i + 1, to)
+    let names: Vec<Local> = []
+    let j = i + 2
+    while j + 1 < close {
+        if c.is_name(j) {
+            let l = c.local(j, Type.unknown())
+            j += 1
+            if c.word(j) is .Colon {
+                let (ty, next) = parse_type(c.text, c.ts, j + 1, close - 1)
+                l.ty = ty
+                j = next
+            }
+            if c.word(j) is .Assign {
+                let v = c.expr(j + 1, close - 1, mut cx)
+                if l.ty.is_unknown() { l.ty = v.ty }
+                j = v.next
+            }
+            names.push(l)
+            while j + 1 < close && !(c.word(j) is .Comma) { j += 1 }
+        }
+        j += 1
+    }
+    let body = Body { at: close, names }
+    let end = c.ts[close - 1]
+    if w.stops_within(c.ts[i].s, end.s) {
+        w.later.push(Later { from: end.e, body: .Some(body) })
+        return i
+    }
+    w.body = .Some(body)
+    if at > end.s { close - 1 } else { i }
+}
+
+/// What is known at an offset.
+pub fn Code.context(c: Code, at: u64) -> Context {
+    let decl = c.decl_at(at)
+    let cx = c.enter(decl)
+    if decl is .Some(id) && c.ws.decl(id).body is .Some(body) && at > c.ts[body.s].s { c.walk(body.s, body.e, at, mut cx) }
+    cx
+}
+
+/// The same at many offsets of one declaration, sorted, whose body is walked once.
+pub fn Code.each_context(c: Code, decl: Option<DeclId>, stops: [u64], visit: (u64, mut Context) -> ()) {
+    let cx = c.enter(decl)
+    let body: Option<Span> = if decl is .Some(id) { c.ws.decl(id).body } else { .None }
+    let start = if body is .Some(b) { c.ts[b.s].s } else { c.text.len() + 1 }
+    let first = std.slice.partition_point(stops) { s => s <= start }
+    let mark = cx.locals.len()
+    for s in stops[..first] {
+        visit(s, mut cx)
+        cx.leave(mark)
+    }
+    if first < stops.len() && body is .Some(b) {
+        c.walk_past(b.s, b.e, stops[first..], stops[stops.len() - 1], mut cx, visit, { _, _, _ => })
+    }
+}
+
+/// Every name that a declaration binds.
+pub fn Code.binders(c: Code, id: DeclId) -> Vec<Local> {
+    let cx = c.enter(.Some(id))
+    cx.keep = true
+    cx.bound = cx.locals.clone()
+    if c.ws.decl(id).body is .Some(body) { c.walk_past(body.s, body.e, [], c.text.len() + 1, mut cx, { _, mut _ => }, { _, _, _ => }) }
+    cx.bound
+}

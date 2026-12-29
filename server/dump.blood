@@ -155,10 +155,69 @@ priv fn index(list: [str], skill: str) needs { std.sys.Fs, std.sys.Stdio, std.sy
     std.sys.Stdio.write_out(out)?
 }
 
+/// Every name in scope and what each name after a dot means, throughout a program.
+priv fn scopes(list: [str], skill: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let ws = load(list, skill)
+    let started = std.sys.Clock.now()
+    let out = std.bytes.Bytes.new()
+    for slot in 0..ws.files.len() {
+        if ws.files[slot].library || ws.files[slot].manifest is .Some(_) { continue }
+        ws.prepare(slot)
+        let content = server.content_of(ws.files[slot].text)
+        let c = ws.code(slot, content)
+        out.push_str("=${ws.files[slot].path}\n")
+        for i in 0..ws.files[slot].written {
+            let id = server.DeclId { file: slot, index: i }
+            let d = ws.decl(id)
+            if d.body is .None { continue }
+            let body = d.body ?? server.Span { s: 0, e: 0 }
+            out.push_str("${d.full} ${d.span.s}\n")
+            for l in c.binders(id) { out.push_str(" ${l.name} ${l.s} ${l.ty.to_text()} ${std.text.join(["$x" for x in l.also], ",")}\n") }
+            if d.kind is .Impl | .Trait | .Service | .Layer { continue }
+            let stops = [t.s + 1 for t in c.ts[body.s..body.e] if t.kind is .Name]
+            c.each_context(.Some(id), stops) { at, mut cx =>
+                let k = c.index_at(at - 1)
+                let word = c.str(k)
+                let what = if cx.local(word) is .Some(l) { "${l.s} ${l.ty.to_text()}" } else { "-" }
+                out.push_str("  $word ${at - 1} ${cx.locals.len() > 0} $what")
+                if c.back(k, 1) is .Dot {
+                    let start = c.chain_start(k + 1)
+                    if start < k && c.member(start, k, mut cx) is .Some(m) {
+                        let name: str = if m.decl is .Some(x) { ws.decl(x).full.clone() } else { "" }
+                        let field: str = if m.owner is .Some(x) && m.field is .Some(f) { "${ws.decl(x).full}/${ws.decl(x).fields[f].name}" } else { "" }
+                        let variant: str = if m.decl is .Some(x) && m.variant is .Some(v) { ws.decl(x).variants[v].name.clone() } else { "" }
+                        out.push_str(" . $name|$field|$variant|${m.ty.to_text()}|${m.receiver.to_text()}|${m.self_type.to_text()}")
+                    }
+                }
+                out.push_str("\n")
+            }
+        }
+        if out.len() > 1_000_000 {
+            std.sys.Stdio.write_out(out)?
+            out.clear()
+        }
+    }
+    std.sys.Stdio.write_out(out)?
+    std.sys.Stdio.eprintln("scopes ${(std.sys.Clock.now() - started) / 1_000_000} ms")
+}
+
+/// Reads files as one program, with the library it needs.
+priv fn load(list: [str], skill: str) -> server.Workspace needs { std.sys.Fs } {
+    let ws = server.Workspace.new()
+    for path in list { ws.set(path, std.sys.Fs.read_text(path) ?? "", false, .None) }
+    let deps = ws.dependencies()
+    let others: Vec<str> = [d.clone() for d in deps if d != "std"]
+    if deps.contains("std") { ws.put(server.read_library("$skill/std.sig", std.sys.Fs.read_text("$skill/std.sig") ?? "", [])) }
+    if others.len() > 0 { ws.put(server.read_library("$skill/pkg.sig", std.sys.Fs.read_text("$skill/pkg.sig") ?? "", others)) }
+    ws.settle()
+    ws
+}
+
 pub fn main() fails { std.sys.IoError } {
     provide { std.sys.Host } {
         let args = std.os.args()
         let list = std.sys.Fs.read_text(args[1]) ?? ""
+        if args[0] == "scopes" { return scopes(list.lines(), args[2])? }
         if args[0] == "index" { return index(list.lines(), args[2])? }
         let out = std.bytes.Bytes.new()
         for path in list.lines() {

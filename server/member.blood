@@ -1,0 +1,161 @@
+/// What names stand for: paths, fields, methods, and the type parameters around them.
+namespace server
+
+/// Which variant of an enum has this name.
+pub fn variant_of(d: Decl, name: str) -> Option<u64> { d.variants.find_index { v => v.name == name } }
+
+pub fn field_of(fields: [Slot], name: str) -> Option<u64> { fields.find_index { f => f.name == name } }
+
+/// The fields of a struct, or of one of an enum's variants.
+pub fn Decl.slots(d: Decl, variant: Option<u64>) -> [Slot] from { d } { if variant is .Some(v) { d.variants[v].fields } else { d.fields } }
+
+/// The struct, enum, service or trait that a type means, seen from a site.
+pub fn Workspace.type_decl(ws: Workspace, ty: Type, site: Site) -> Option<DeclId> {
+    if ty.name.is_empty() { return .None }
+    let .Some(id) = ws.resolve_from(ty.name, site) else { return .None }
+    let n: u64 = 0
+    while ws.decl(id).kind is .Type && !ws.decl(id).ty.name.is_empty() && n < 5 {
+        let .Some(next) = ws.resolve_from(ws.decl(id).ty.name, ws.site_of(id)) else { return .None }
+        id = next
+        n += 1
+    }
+    if ws.decl(id).kind is .Struct | .Enum | .Service | .Trait { .Some(id) } else { .None }
+}
+
+/// What the parameters of a type's declaration are in one of its types.
+pub fn bind_params(owner: Decl, ty: Type) -> Bindings {
+    let sub = Bindings {}
+    for i in 0..owner.type_params.len() { sub.set(owner.type_params[i].name, part(ty, i)) }
+    sub
+}
+
+/// What calling a method on a value says about the method's type parameters.
+pub fn Workspace.receiver_bindings(ws: Workspace, m: Member) -> Bindings {
+    let sub = Bindings {}
+    let .Some(id) = m.decl else { return sub }
+    let d = ws.decl(id)
+    if !m.receiver.is_unknown() && d.params.len() > 0 { unify(d.params[0].ty, m.receiver, d, mut sub) }
+    let self_type = or_else(m.receiver.clone(), m.self_type.clone())
+    if !self_type.is_unknown() { sub.set("Self", self_type) }
+    sub
+}
+
+/// Matches a signature's type against a real one, and so learns type parameters.
+pub fn unify(want: Type, got: Type, d: Decl, mut sub: Bindings) {
+    if want.is_unknown() || got.is_unknown() { return }
+    if want.shape is .Path && want.parts.len() == 0 && d.type_params.any({ t => t.name == want.name }) {
+        if bound_type(sub, want.name).is_unknown() { sub.set(want.name, got.with_mode(.Plain)) }
+        return
+    }
+    match want.shape {
+        .Slice => if got.shape is .Slice | .Path && got.parts.len() > 0 { unify(want.parts[0], got.parts[0], d, mut sub) }
+        .Tuple | .Path => if got.shape == want.shape { unify_all(want.parts, got.parts, d, mut sub) }
+        .Function => if got.shape is .Function {
+            unify_all(want.params(), got.params(), d, mut sub)
+            unify(want.result(), got.result(), d, mut sub)
+        }
+        _ => {}
+    }
+}
+
+priv fn unify_all(want: [Type], got: [Type], d: Decl, mut sub: Bindings) {
+    for i in 0..std.num.min(want.len(), got.len()) { unify(want[i], got[i], d, mut sub) }
+}
+
+/// Fills in type parameters, and spells names so that they resolve outside the signature's own namespace.
+pub fn Workspace.subst(ws: Workspace, ty: Type, sub: Bindings, id: Option<DeclId>) -> Type {
+    let mode = ty.mode
+    match ty.shape {
+        .Unknown => Type.unknown()
+        .Tuple | .Function | .Slice => Type { mode, shape: ty.shape, parts: [ws.subst(t, sub, id) for t in ty.parts] }
+        .Path => {
+            if sub.find(ty.name) is .Some(i) {
+                let real = sub.types[i].clone()
+                if mode is .View && !real.is_unknown() { real.mode = .View }
+                return real
+            }
+            let name = ty.name.clone()
+            if id is .Some(d) {
+                if ws.decl(d).type_params.any({ t => t.name == ty.name }) { return Type.unknown() }
+                if ws.resolve_from(ty.name, ws.site_of(d)) is .Some(target) { name = short_name(ws.decl(target).full) }
+            }
+            Type { mode, shape: .Path, name, parts: [ws.subst(t, sub, id) for t in ty.parts] }
+        }
+        .Range => Type.named("_")
+    }
+}
+
+/// What `for x in value` binds.
+pub fn Workspace.item_of(ws: Workspace, ty: Type) -> Type {
+    match ty.shape {
+        .Range | .Slice => ty.parts[0].clone()
+        .Path => match ws.head(ty, Site { scope: "" }) {
+            "std.Vec" | "std.Set" | "buf" => part(ty, 0)
+            "std.Map" => Type.tuple(ty.parts.clone())
+            _ => Type.unknown()
+        }
+        _ => Type.unknown()
+    }
+}
+
+/// What is called by the tokens just before `end`, which is the `(` or the brace of a trailing closure.
+pub fn Code.callee(c: Code, end: u64, mut cx: Context) -> Option<Member> {
+    let i = end
+    if c.back(i, 1) is .Greater { i = c.angle_before(i - 1) ?? 0 }
+    if i == 0 || !c.is_plain_name(i - 1) { return .None }
+    c.member(c.chain_start(i), i - 1, mut cx)
+}
+
+/// What the name at `i` means, at the end of the postfix chain that begins at `start`.
+pub fn Code.member(c: Code, start: u64, i: u64, mut cx: Context) -> Option<Member> {
+    let ws = c.ws
+    let name = c.str(i)
+    if start == i {
+        if cx.local(name) is .Some(l) { return .Some(Member { local: .Some(l.to_owned()), ty: l.ty.clone() }) }
+        return if ws.resolve(name, cx.ns) is .Some(id) { .Some(Member { decl: .Some(id) }) } else { .None }
+    }
+    // `a.b.C.d` is a path unless it starts with a local.
+    if c.is_path(start, i + 1) && !cx.has(c.str(start)) {
+        let path = c.path(start, i + 1)
+        if ws.resolve(path, cx.ns) is .Some(id) { return .Some(Member { decl: .Some(id) }) }
+        let .Some(owner) = ws.resolve(split_name(path).0, cx.ns) else { return .None }
+        let d = ws.decl(owner)
+        if variant_of(d, name) is .Some(v) { return .Some(Member { decl: .Some(owner), variant: .Some(v) }) }
+        if !(d.kind is .Const) {
+            // A trait's function called on the type that implements it.
+            let self_type = Type.named(d.full)
+            if ws.method(self_type, ws.site_of(owner), name) is .Some(id) { return .Some(Member { decl: .Some(id), self_type }) }
+            return .None
+        }
+    }
+    let receiver = c.expr(start, i - 1, mut cx).ty
+    if receiver.is_unknown() { return .None }
+    c.member_of(receiver, name, cx)
+}
+
+/// A field or method of a type.
+pub fn Code.member_of(c: Code, receiver: Type, name: str, cx: Context) -> Option<Member> {
+    let ws = c.ws
+    if receiver.shape is .Tuple && name.byte(0) >= '0' && name.byte(0) <= '9' {
+        let i = std.num.parse_u64(name) ?? receiver.parts.len()
+        let ty = if i < receiver.parts.len() { receiver.parts[i].clone() } else { Type.unknown() }
+        return .Some(Member { receiver: receiver.clone(), ty })
+    }
+    let owner = ws.type_decl(receiver, cx.site())
+    if owner is .Some(id) && field_of(ws.decl(id).fields, name) is .Some(f) {
+        let d = ws.decl(id)
+        let ty = ws.subst(d.fields[f].ty, bind_params(d, receiver), owner)
+        return .Some(Member { field: .Some(f), owner, receiver: receiver.clone(), ty })
+    }
+    if name == "clone" || name == "to_owned" { return .Some(Member { builtin: true, receiver: receiver.clone(), ty: receiver.with_mode(.Plain) }) }
+    if ws.method(receiver, cx.site(), name) is .Some(id) { return .Some(Member { decl: .Some(id), receiver: receiver.clone() }) }
+    if receiver.shape is .Path && cx.type_param(receiver.name) is .Some(p) {
+        for bound in p.bounds {
+            let .Some(trait_id) = ws.resolve(bound, cx.ns) else { continue }
+            for id in ws.owned_by(ws.decl(trait_id).full) {
+                if ws.decl(id).short == name { return .Some(Member { decl: .Some(id), receiver: receiver.clone() }) }
+            }
+        }
+    }
+    .None
+}

@@ -121,11 +121,11 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          # shellcheck disable=SC2016 # the backquotes are Markdown
           sha256sum blood-server-* > SHA256SUMS.txt
           gh release create "$TAG" --verify-tag --latest=false --title "Language server ${TAG#server-v}" \
             --notes "The language server of the Zed extension. The extension downloads it by itself." \
             blood-server-* SHA256SUMS.txt
+          # shellcheck disable=SC2016 # The backquotes are Markdown.
           {
             echo 'For `src/server.rs`:'
             echo '```'

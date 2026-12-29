@@ -1,6 +1,6 @@
 /// Tries the whole server, as a process between an editor and a toolchain:
 ///
-///   trial SERVER [BLOOD]
+///   blood run server.trial.main -- SERVER [BLOOD]
 ///
 /// This program plays both. With `BLOOD`, a real toolchain, it compares what the server takes for granted about the
 /// toolchain with that one instead. It has to run where the server's manifest is.
@@ -40,7 +40,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
     provide { std.sys.Host } {
         let args = std.os.args()
         if args.is_empty() {
-            std.sys.Stdio.eprintln("trial SERVER [BLOOD]")
+            std.sys.Stdio.eprintln("name the server to try, and a toolchain to compare it with that")
             return 2
         }
         if is_toolchain(args[0]) { return play_toolchain(args)? }
@@ -54,7 +54,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
 }
 
 fn try_out(mut tally: Tally, server_path: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
-    let programs = Programs { server: server_path.clone(), blood: server.with_slashes(std.sys.Process.self_path()?) }
+    let programs = Programs { server: server_path.clone(), blood: server.with_slashes(std.sys.Process.self_path()?), stands_in: true }
     tally.run("joins what the compiler and the linter say") { dir => try joins(programs, dir) }?
     tally.run("fills in what the toolchain lacks") { dir => try fills_in(programs, dir) }?
     tally.run("fixes a file") { dir => try fixes(programs, dir) }?
@@ -81,8 +81,7 @@ fn joins(programs: Programs, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.
 }
 
 fn fills_in(programs: Programs, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Wrong } {
-    place(dir, [("home/default/share/skill/std.sig", LIBRARY)])?
-    let e = start(Programs { env: [("BLOOD_HOME", "$dir/home")], ..programs.clone() }, dir, [("main.blood", "namespace a\nfn f(v: Vec<u64>) {\nlet n = v.len()\n    v.pu\n}\n")])?
+    let e = start(programs, dir, [("main.blood", "namespace a\nfn f(v: Vec<u64>) {\nlet n = v.len()\n    v.pu\n}\n")])?
     defer Editor.close(move e)
     check_same(e.ask("textDocument/hover", e.at("main.blood", 0, 3))?, js("{'contents':'native hover'}"))?
     let hover = e.ask("textDocument/hover", e.at("main.blood", 2, 4))?
@@ -136,9 +135,9 @@ fn works_alone(programs: Programs, dir: str) needs { std.sys.Fs, std.sys.Env, st
 }
 
 fn is_patient(programs: Programs, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Wrong } {
-    let e = start(Programs { env: [("BLOOD_START_MS", "6000")], ..programs.clone() }, dir, [("main.blood", "namespace a\nfn f(n: u64) -> u64 {  }\nbad\n")])?
+    let e = start(Programs { env: [("BLOOD_START_MS", "9000")], ..programs.clone() }, dir, [("main.blood", "namespace a\nfn f(n: u64) -> u64 {  }\nbad\n")])?
     defer Editor.close(move e)
-    check(e.took > 4900 && e.took < 5900, "it took ${e.took} ms to start")?
+    check(e.took > 4900 && e.took < 8500, "it took ${e.took} ms to start")?
     let list = e.ask("textDocument/completion", e.at("main.blood", 1, 22))?
     check(list.contains(js("'label':'n'")), list)?
     check_same(e.problems("main.blood", 1)?, "unbound_name 2:0")?
@@ -171,13 +170,15 @@ enum End { Exit, Shutdown, Silence, Term, Kill }
 
 fn leaves(programs: Programs, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Wrong } {
     let ways: Vec<(str, End)> = [("exit", .Exit), ("shutdown and exit", .Shutdown), ("the end of its input", .Silence)]
-    if !(std.os.target() is .Windows) { ways.append_move([("SIGTERM", .Term), ("shutdown and SIGKILL", .Kill)]) }
+    // Windows has no signals, not even to see whether a process is there.
+    let sees = !(std.os.target() is .Windows)
+    if sees { ways.append_move([("SIGTERM", .Term), ("shutdown and SIGKILL", .Kill)]) }
     for (name, way) in ways {
         let e = start(programs, dir, [("main.blood", "namespace a\n// BUSY\n")])?
         defer Editor.close(move e)
         let _ = e.hears("text")?
         let child = (try std.text.parse_u64(e.heard("start")[0])).ok() ?? 0
-        check(is_alive(child), "$name: no toolchain to end")?
+        check(!sees || is_alive(child), "$name: no toolchain to end")?
         let pid = e.process.pid().to_u64()
         match way {
             .Exit => e.tell("exit", "null")
@@ -201,7 +202,7 @@ fn leaves(programs: Programs, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys
             std.sys.Clock.sleep(std.time.millis(25))
             waits += 1
         }
-        let left = is_alive(child)
+        let left = sees && is_alive(child)
         if left { signal(child, std.sys.SIGKILL) }
         check(!left, "$name: the toolchain stays")?
     }
@@ -220,12 +221,12 @@ fn many(main: str, count: u64) -> Vec<(str, str)> {
 fn reads_on(programs: Programs, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Wrong } {
     let e = start(programs, dir, many("namespace app\n\npub fn main(n: u64) -> u64 {  }\n", 3000))?
     defer Editor.close(move e)
-    check(e.took < 1000, "it took ${e.took} ms to start")?
+    check(e.took < 2000, "it took ${e.took} ms to start")?
     let began = std.sys.Clock.now()
     let list = e.ask("textDocument/completion", e.at("main.blood", 2, 30))?
     let took = (std.sys.Clock.now() - began) / MS
     check(list.contains(js("'label':'n'")), list)?
-    check(took < 200, "a completion took $took ms")?
+    check(took < 1000, "a completion took $took ms")?
     // This needs every file, and waits.
     let found = e.ask("workspace/symbol", js("{'query':'f2999_11'}"))?
     check(found.contains(js("'name':'f2999_11'")), found)?

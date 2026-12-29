@@ -87,7 +87,7 @@ fn token_texts(source: str) -> str {
 
 fn with_holes(t: server.Token, holes: [server.Token], source: str) -> str {
     let text = source[t.s..t.e].clone()
-    if t.holes.is_empty() { text } else { "<${std.text.join([with_holes(x, holes, source) for x in holes[t.holes.s..t.holes.e]], " ")}>" }
+    if t.holes.s == t.holes.e { text } else { "<${std.text.join([with_holes(x, holes, source) for x in holes[t.holes.s..t.holes.e]], " ")}>" }
 }
 
 test "holes end where their brace closes, whatever stands inside" {

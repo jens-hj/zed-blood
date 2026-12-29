@@ -96,11 +96,10 @@ When you open a folder, the server reads the programs in it, and the status bar 
 
 ## Development
 
-`nix develop` gives you Rust, Blood, Node and Tree-sitter.
+`nix develop` gives you Rust, Blood and Tree-sitter.
 
 ```sh
 cd server && blood check && blood lint && blood test
-node --test 'server/test/*.test.mjs'
 cargo test
 cd grammar && tree-sitter test
 ```
@@ -113,10 +112,12 @@ The extension runs only a server whose hash it knows. To release a new one:
 2. Put the version and the hashes into `src/server.rs`.
 3. Publish the extension.
 
-The tests put a stand-in in the place of `blood`. To compare it with a real toolchain, which is worth doing for each new release of Blood, name one. Without it these tests are skipped:
+`blood test` runs the parts of the server in memory. To try a built one as a whole, there is a program that plays the editor in front of it and the toolchain behind it. Name a real toolchain to compare the server with that instead, which is worth doing for each new release of Blood:
 
 ```sh
-BLOOD_REAL=~/.blood/bin/blood node --test server/test/real.test.mjs
+cd server
+blood run server.trial.main -- ./blood-server
+blood run server.trial.main -- ./blood-server ~/.blood/bin/blood
 ```
 
 `extension.toml` pins the grammar to a commit of this repository. After changing `grammar/`, commit it, then put the new hash in `rev`.

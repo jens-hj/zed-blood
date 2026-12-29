@@ -86,19 +86,17 @@
             inherit (manifest) version;
             src = lib.fileset.toSource {
               root = ./.;
-              fileset = lib.fileset.unions [
-                ./.github/smoke.sh
-                (lib.fileset.difference (lib.fileset.fileFilter (file: file.hasExt "blood") ./server) (lib.fileset.maybeMissing ./server/test))
-              ];
+              fileset = lib.fileset.fileFilter (file: file.hasExt "blood") ./server;
             };
             nativeBuildInputs = [ blood ];
             buildPhase = ''
               export HOME=$TMPDIR
-              (cd server && BLOOD_CPU=generic blood build server.main -o ../blood-server)
+              cd server
+              BLOOD_CPU=generic blood build server.main -o blood-server
             '';
             installPhase = "install -D blood-server $out/bin/blood-server";
             doInstallCheck = true;
-            installCheckPhase = "bash .github/smoke.sh $out/bin/blood-server";
+            installCheckPhase = "blood run server.trial.main -- $out/bin/blood-server";
             meta.mainProgram = "blood-server";
           };
 
@@ -158,7 +156,7 @@
           packages = { default = extension; inherit wasi-sdk; } // lib.optionalAttrs hasBlood { inherit blood server; };
           apps.default = { type = "app"; program = lib.getExe install; meta.description = "Install the extension into Zed"; };
           devShells.default = pkgs.mkShell {
-            packages = [ rust pkgs.nodejs pkgs.tree-sitter ] ++ lib.optional hasBlood blood;
+            packages = [ rust pkgs.tree-sitter ] ++ lib.optional hasBlood blood;
             env = { WASI_SDK_PATH = "${wasi-sdk}"; RUSTC_WRAPPER = ""; };
           };
         }

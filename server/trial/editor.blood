@@ -17,6 +17,8 @@ pub fn js(text: str) -> str { text.replace("'", "\"") }
 pub struct Programs {
     pub server: str
     pub blood: str
+    /// Whether the toolchain is this program, which has no library beside it.
+    pub stands_in: bool = false
     pub args: Vec<str> = []
     pub env: Vec<(str, str)> = []
 }
@@ -63,6 +65,10 @@ pub fn start(programs: Programs, dir: str, files: [(str, str)], options: str = "
     for a in programs.args { std.sys.arg(mut cmd, a) }
     let own = [("BLOOD_LOG", log.clone()), ("PATH", "${server.dir_of(programs.blood)}${if std.os.target() is .Windows { ";" } else { ":" }}${std.sys.Env.var("PATH") ?? ""}")]
     let env: Vec<str> = []
+    if programs.stands_in {
+        place(dir, [("home/default/share/skill/std.sig", LIBRARY)])?
+        env.push("BLOOD_HOME=$dir/home")
+    }
     for (name, value) in std.sys.Env.vars() { if name != "PATH" && name != "Path" && !name.starts_with("BLOOD_") { env.push("$name=$value") } }
     for (name, value) in own { env.push("$name=$value") }
     for (name, value) in programs.env { env.push("$name=$value") }

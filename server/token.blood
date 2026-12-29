@@ -152,8 +152,6 @@ pub struct Span {
     pub e: u64
 }
 
-pub fn Span.is_empty(span: Span) -> bool { span.s == span.e }
-
 pub fn Token.span(t: Token) -> Span { Span { s: t.s, e: t.e } }
 
 /// The word a name is, if the grammar knows it.

@@ -541,23 +541,6 @@ pub fn Workspace.package_of(ws: Workspace, path: str) -> str {
     }
 }
 
-/// The manifests of the packages in here.
-pub fn Workspace.manifests(ws: Workspace) -> Vec<Manifest> {
-    [m.clone() for slot in ws.packages.values_view() if ws.files[slot].manifest is .Some(m)]
-}
-
-/// The packages the source lacks, `std` first unless this program is the one that makes it.
-pub fn Workspace.dependencies(ws: Workspace) -> Vec<str> {
-    let packages = ws.manifests()
-    let out: Vec<str> = []
-    let want: Vec<str> = ["std"]
-    for p in packages { want.append_cloned(p.deps) }
-    for name in want {
-        if !out.contains(name) && !packages.any({ p => p.name == name }) { out.push(name.clone()) }
-    }
-    out
-}
-
 pub fn dir_of(path: str) -> str { if std.path.parent_view(path) is .Some(dir) { "$dir" } else { "" } }
 
 // Types and their methods

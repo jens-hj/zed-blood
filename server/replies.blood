@@ -164,21 +164,5 @@ pub fn Core.calls_json(core: Core, ws: Workspace, calls: [Call], key: str, file:
 pub fn Core.match_json(core: Core, ws: Workspace, mut tables: Tables, m: Match) -> str {
     let d = ws.decl(m.id)
     let at = core.place_json(ws, mut tables, Place { file: m.id.file, s: d.name_span.s, e: d.name_span.e })
-    object_json([("name", json_text(d.name)), ("kind", "${kind_number(d.kind)}"), ("containerName", json_text(d.ns)), ("location", at)])
-}
-
-/// The protocol's number for a kind of declaration.
-priv fn kind_number(kind: DeclKind) -> u64 {
-    match kind {
-        .Fn => 12
-        .Struct => 23
-        .Enum => 10
-        .Trait | .Service => 11
-        .Layer => 5
-        .Bundle => 4
-        .Const => 14
-        .Type => 26
-        .Impl => 19
-        .Test | .Prop => 24
-    }
+    object_json([("name", json_text(d.name)), ("kind", "${m.number(ws)}"), ("containerName", json_text(d.ns)), ("location", at)])
 }

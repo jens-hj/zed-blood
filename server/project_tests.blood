@@ -82,7 +82,9 @@ pub fn project(files: [(str, str)]) -> Project {
         }
     }
     p.ws.put(server.read_library("/lib/std.sig", STD, []))
-    let packages = [d.clone() for d in p.ws.dependencies() if d != "std"]
+    let manifests = [m.clone() for f in p.ws.files if f.manifest is .Some(m)]
+    let packages: Vec<str> = []
+    for m in manifests { packages.append_move([d.clone() for d in m.deps if !manifests.any({ other => other.name == d })]) }
     if !packages.is_empty() { p.ws.put(server.read_library("/lib/pkg.sig", PACKAGES, packages)) }
     p.look()
     p

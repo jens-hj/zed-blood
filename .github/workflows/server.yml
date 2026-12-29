@@ -85,8 +85,14 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: blood build server.main --target "$TARGET" -o "../$PROGRAM"
 
-      - name: Try it
-        run: .github/smoke.sh "./$PROGRAM"
+      - name: Try it between an editor and a toolchain
+        working-directory: server
+        run: blood run server.trial.main -- "../$PROGRAM"
+
+      - name: Compare what it knows about the toolchain with the real one
+        if: runner.os == 'Linux'
+        working-directory: server
+        run: blood run server.trial.main -- "../$PROGRAM" "$(command -v blood)"
 
       - name: Look for what other computers do not have
         if: matrix.platform == 'linux-x86_64'

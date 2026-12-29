@@ -1,0 +1,984 @@
+[
+  {
+    "name": "v1",
+    "source": "namespace v1\n\npub enum C { A, B { n: u64 }, D(u64) }\npub fn f(c: C) -> u64 { match c { .A => 1 } }\n",
+    "code": "non_exhaustive_match",
+    "message": "no arm matches `B`, `D`; add an arm for each, or a `_ =>` arm",
+    "s": 77,
+    "e": 96,
+    "fixes": [
+      {
+        "title": "Add the missing arms",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace v1\n\npub enum C { A, B { n: u64 }, D(u64) }\npub fn f(c: C) -> u64 { match c { .A => 1, .B(n) => 0, .D(x) => 0 } }\n"
+      }
+    ]
+  },
+  {
+    "name": "v2",
+    "source": "namespace v2\n\npub enum C { A, B { n: u64 }, D(u64) }\npub fn f(c: C) -> str {\n    let s = match c {\n        .A => \"x\"\n    }\n    s\n}\n",
+    "code": "non_exhaustive_match",
+    "message": "no arm matches `B`, `D`; add an arm for each, or a `_ =>` arm",
+    "s": 89,
+    "e": 122,
+    "fixes": [
+      {
+        "title": "Add the missing arms",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace v2\n\npub enum C { A, B { n: u64 }, D(u64) }\npub fn f(c: C) -> str {\n    let s = match c {\n        .A => \"x\"\n        .B(n) => \"\"\n        .D(x) => \"\"\n    }\n    s\n}\n"
+      }
+    ]
+  },
+  {
+    "name": "v3",
+    "source": "namespace v3\n\npub enum C { A, B }\npub fn f(c: C, x: bool) -> u64 {\n    if x {\n        match c {\n            .A => 1\n        }\n    } else {\n        2\n    }\n}\n",
+    "code": "non_exhaustive_match",
+    "message": "no arm matches `B`; add an arm for each, or a `_ =>` arm",
+    "s": 86,
+    "e": 125,
+    "fixes": [
+      {
+        "title": "Add the missing arm",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace v3\n\npub enum C { A, B }\npub fn f(c: C, x: bool) -> u64 {\n    if x {\n        match c {\n            .A => 1\n            .B => 0\n        }\n    } else {\n        2\n    }\n}\n"
+      }
+    ]
+  },
+  {
+    "name": "v4",
+    "source": "namespace v4\n\npub enum C { A, B }\npub fn f(c: C) -> Option<u64> {\n    match c {\n        .A => .Some(1)\n    }\n}\n",
+    "code": "non_exhaustive_match",
+    "message": "no arm matches `B`; add an arm for each, or a `_ =>` arm",
+    "s": 70,
+    "e": 108,
+    "fixes": [
+      {
+        "title": "Add the missing arm",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace v4\n\npub enum C { A, B }\npub fn f(c: C) -> Option<u64> {\n    match c {\n        .A => .Some(1)\n        .B => .None\n    }\n}\n"
+      }
+    ]
+  },
+  {
+    "name": "v5",
+    "source": "namespace v5\n\npub enum C { A, B }\npub fn g() {}\npub fn f(c: C) {\n    match c {\n        .A => g()\n    }\n}\n",
+    "code": "non_exhaustive_match",
+    "message": "no arm matches `B`; add an arm for each, or a `_ =>` arm",
+    "s": 69,
+    "e": 102,
+    "fixes": [
+      {
+        "title": "Add the missing arm",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace v5\n\npub enum C { A, B }\npub fn g() {}\npub fn f(c: C) {\n    match c {\n        .A => g()\n        .B => {}\n    }\n}\n"
+      }
+    ]
+  },
+  {
+    "name": "v6",
+    "source": "namespace v6\n\npub enum C { A, B }\npub fn f(c: C) -> u64 {\n    match c {\n        .A => {}\n    }\n    3\n}\n",
+    "code": "non_exhaustive_match",
+    "message": "no arm matches `B`; add an arm for each, or a `_ =>` arm",
+    "s": 62,
+    "e": 94,
+    "fixes": [
+      {
+        "title": "Add the missing arm",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace v6\n\npub enum C { A, B }\npub fn f(c: C) -> u64 {\n    match c {\n        .A => {}\n        .B => {}\n    }\n    3\n}\n"
+      }
+    ]
+  },
+  {
+    "name": "v7",
+    "source": "namespace v7\n\npub enum C { A, B }\npub fn f(c: C, d: C) -> u64 {\n    match c {\n        .A => match d { .A => 1 }\n        .B => 3\n    }\n}\n",
+    "code": "non_exhaustive_match",
+    "message": "no arm matches `B`; add an arm for each, or a `_ =>` arm",
+    "s": 92,
+    "e": 111,
+    "fixes": [
+      {
+        "title": "Add the missing arm",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace v7\n\npub enum C { A, B }\npub fn f(c: C, d: C) -> u64 {\n    match c {\n        .A => match d { .A => 1, .B => 0 }\n        .B => 3\n    }\n}\n"
+      }
+    ]
+  },
+  {
+    "name": "v8",
+    "source": "namespace v8\n\npub enum C { A, B }\npub fn f(c: C) -> Vec<u64> {\n    match c {\n        .A => [1]\n    }\n}\n",
+    "code": "non_exhaustive_match",
+    "message": "no arm matches `B`; add an arm for each, or a `_ =>` arm",
+    "s": 67,
+    "e": 100,
+    "fixes": [
+      {
+        "title": "Add the missing arm",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace v8\n\npub enum C { A, B }\npub fn f(c: C) -> Vec<u64> {\n    match c {\n        .A => [1]\n        .B => []\n    }\n}\n"
+      }
+    ]
+  },
+  {
+    "name": "v9",
+    "source": "namespace v9\n\npub enum C { A, B }\npub fn f(c: C) -> C {\n    match c {\n        .A => .B\n    }\n}\n",
+    "code": "non_exhaustive_match",
+    "message": "no arm matches `B`; add an arm for each, or a `_ =>` arm",
+    "s": 60,
+    "e": 92,
+    "fixes": [
+      {
+        "title": "Add the missing arm",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace v9\n\npub enum C { A, B }\npub fn f(c: C) -> C {\n    match c {\n        .A => .B\n        .B => .A\n    }\n}\n"
+      }
+    ]
+  },
+  {
+    "name": "v10",
+    "source": "namespace v10\n\npub enum C { A, B }\npub fn f(c: C) {\n    for i in 0..3 {\n        match c {\n            .A => {}\n        }\n    }\n}\n",
+    "code": "non_exhaustive_match",
+    "message": "no arm matches `B`; add an arm for each, or a `_ =>` arm",
+    "s": 80,
+    "e": 120,
+    "fixes": [
+      {
+        "title": "Add the missing arm",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace v10\n\npub enum C { A, B }\npub fn f(c: C) {\n    for i in 0..3 {\n        match c {\n            .A => {}\n            .B => {}\n        }\n    }\n}\n"
+      }
+    ]
+  },
+  {
+    "name": "t1",
+    "source": "namespace t1\n\npub struct X { a: u64 }\nfn g() -> u64 fails { X } { fail X { a: 1 } }\npub fn f() -> u64 { g() }\n",
+    "code": "unhandled_failure",
+    "message": "`t1.g` raises `t1.X`, which is not handled here — write `try ...`, or handle them with `catch`",
+    "s": 104,
+    "e": 107,
+    "fixes": [
+      {
+        "title": "Add `X` to `fails`",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace t1\n\npub struct X { a: u64 }\nfn g() -> u64 fails { X } { fail X { a: 1 } }\npub fn f() -> u64 fails { X } { g()? }\n"
+      },
+      {
+        "title": "Handle it with `try` … `catch`",
+        "preferred": false,
+        "compiles": true,
+        "text": "namespace t1\n\npub struct X { a: u64 }\nfn g() -> u64 fails { X } { fail X { a: 1 } }\npub fn f() -> u64 { try { g()? } catch { X { .. } => 0 } }\n"
+      }
+    ]
+  },
+  {
+    "name": "t2",
+    "source": "namespace t2\n\npub struct X { a: u64 }\nfn g() -> u64 fails { X } { fail X { a: 1 } }\npub fn f() -> u64 {\n    let n = g()\n    n + 1\n}\n",
+    "code": "unhandled_failure",
+    "message": "`t2.g` raises `t2.X`, which is not handled here — write `try ...`, or handle them with `catch`",
+    "s": 116,
+    "e": 119,
+    "fixes": [
+      {
+        "title": "Add `X` to `fails`",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace t2\n\npub struct X { a: u64 }\nfn g() -> u64 fails { X } { fail X { a: 1 } }\npub fn f() -> u64 fails { X } {\n    let n = g()?\n    n + 1\n}\n"
+      },
+      {
+        "title": "Handle it with `try` … `catch`",
+        "preferred": false,
+        "compiles": true,
+        "text": "namespace t2\n\npub struct X { a: u64 }\nfn g() -> u64 fails { X } { fail X { a: 1 } }\npub fn f() -> u64 {\n    let n = try { g()? } catch { X { .. } => 0 }\n    n + 1\n}\n"
+      }
+    ]
+  },
+  {
+    "name": "t3",
+    "source": "namespace t3\n\npub struct X { a: u64 }\nfn g() fails { X } { fail X { a: 1 } }\npub fn f() {\n    g()\n}\n",
+    "code": "unhandled_failure",
+    "message": "`t3.g` raises `t3.X`, which is not handled here — write `try ...`, or handle them with `catch`",
+    "s": 94,
+    "e": 97,
+    "fixes": [
+      {
+        "title": "Add `X` to `fails`",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace t3\n\npub struct X { a: u64 }\nfn g() fails { X } { fail X { a: 1 } }\npub fn f() fails { X } {\n    g()?\n}\n"
+      },
+      {
+        "title": "Handle it with `try` … `catch`",
+        "preferred": false,
+        "compiles": true,
+        "text": "namespace t3\n\npub struct X { a: u64 }\nfn g() fails { X } { fail X { a: 1 } }\npub fn f() {\n    try { g()? } catch { X { .. } => {} }\n}\n"
+      }
+    ]
+  },
+  {
+    "name": "t4",
+    "source": "namespace t4\n\npub struct X { a: u64 }\nfn g() -> str fails { X } { fail X { a: 1 } }\npub fn f() -> Option<str> { .Some(g()) }\n",
+    "code": "unhandled_failure",
+    "message": "`t4.g` raises `t4.X`, which is not handled here — write `try ...`, or handle them with `catch`",
+    "s": 118,
+    "e": 121,
+    "fixes": [
+      {
+        "title": "Add `X` to `fails`",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace t4\n\npub struct X { a: u64 }\nfn g() -> str fails { X } { fail X { a: 1 } }\npub fn f() -> Option<str> fails { X } { .Some(g()?) }\n"
+      },
+      {
+        "title": "Handle it with `try` … `catch`",
+        "preferred": false,
+        "compiles": true,
+        "text": "namespace t4\n\npub struct X { a: u64 }\nfn g() -> str fails { X } { fail X { a: 1 } }\npub fn f() -> Option<str> { .Some(try { g()? } catch { X { .. } => \"\" }) }\n"
+      }
+    ]
+  },
+  {
+    "name": "t5",
+    "source": "namespace t5\n\npub struct X { a: u64 }\nfn g() -> u64 fails { X } { fail X { a: 1 } }\npub fn f() -> u64 {\n    let _ = g()\n    3\n}\n",
+    "code": "unhandled_failure",
+    "message": "`t5.g` raises `t5.X`, which is not handled here — write `try ...`, or handle them with `catch`",
+    "s": 116,
+    "e": 119,
+    "fixes": [
+      {
+        "title": "Add `X` to `fails`",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace t5\n\npub struct X { a: u64 }\nfn g() -> u64 fails { X } { fail X { a: 1 } }\npub fn f() -> u64 fails { X } {\n    let _ = g()?\n    3\n}\n"
+      },
+      {
+        "title": "Handle it with `try` … `catch`",
+        "preferred": false,
+        "compiles": true,
+        "text": "namespace t5\n\npub struct X { a: u64 }\nfn g() -> u64 fails { X } { fail X { a: 1 } }\npub fn f() -> u64 {\n    let _ = try { g()? } catch { X { .. } => 0 }\n    3\n}\n"
+      }
+    ]
+  },
+  {
+    "name": "t6",
+    "source": "namespace t6\n\npub struct X { a: u64 }\nfn g() -> u64 fails { X } { fail X { a: 1 } }\npub fn f() -> u64 {\n    1 + g()\n}\n",
+    "code": "unhandled_failure",
+    "message": "`t6.g` raises `t6.X`, which is not handled here — write `try ...`, or handle them with `catch`",
+    "s": 112,
+    "e": 115,
+    "fixes": [
+      {
+        "title": "Add `X` to `fails`",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace t6\n\npub struct X { a: u64 }\nfn g() -> u64 fails { X } { fail X { a: 1 } }\npub fn f() -> u64 fails { X } {\n    1 + g()?\n}\n"
+      },
+      {
+        "title": "Handle it with `try` … `catch`",
+        "preferred": false,
+        "compiles": true,
+        "text": "namespace t6\n\npub struct X { a: u64 }\nfn g() -> u64 fails { X } { fail X { a: 1 } }\npub fn f() -> u64 {\n    1 + try { g()? } catch { X { .. } => 0 }\n}\n"
+      }
+    ]
+  },
+  {
+    "name": "v11",
+    "source": "namespace v11\n\npub enum C { A, B }\npub struct P { n: u64 }\npub fn f(c: C) -> P {\n    match c {\n        .A => P { n: 1 }\n    }\n}\n",
+    "code": "non_exhaustive_match",
+    "message": "no arm matches `B`; add an arm for each, or a `_ =>` arm",
+    "s": 85,
+    "e": 125,
+    "fixes": [
+      {
+        "title": "Add the missing arm",
+        "preferred": false,
+        "compiles": false,
+        "text": "namespace v11\n\npub enum C { A, B }\npub struct P { n: u64 }\npub fn f(c: C) -> P {\n    match c {\n        .A => P { n: 1 }\n        .B => P { }\n    }\n}\n"
+      }
+    ]
+  },
+  {
+    "name": "v12",
+    "source": "namespace v12\n\npub enum C { A, B }\npub enum W { X(u64), Y(str) }\npub fn f(c: C) -> W {\n    match c {\n        .A => .X(1)\n    }\n}\n",
+    "code": "non_exhaustive_match",
+    "message": "no arm matches `B`; add an arm for each, or a `_ =>` arm",
+    "s": 91,
+    "e": 126,
+    "fixes": [
+      {
+        "title": "Add the missing arm",
+        "preferred": false,
+        "compiles": false,
+        "text": "namespace v12\n\npub enum C { A, B }\npub enum W { X(u64), Y(str) }\npub fn f(c: C) -> W {\n    match c {\n        .A => .X(1)\n        .B => {}\n    }\n}\n"
+      }
+    ]
+  },
+  {
+    "name": "v13",
+    "source": "namespace v13\n\npub enum C { A, B }\npub fn f(v: Vec<C>) -> Vec<u64> {\n    v.map({ c => match c {\n        .A => 1\n    } })\n}\n",
+    "code": "non_exhaustive_match",
+    "message": "no arm matches `B`; add an arm for each, or a `_ =>` arm",
+    "s": 86,
+    "e": 117,
+    "fixes": [
+      {
+        "title": "Add the missing arm",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace v13\n\npub enum C { A, B }\npub fn f(v: Vec<C>) -> Vec<u64> {\n    v.map({ c => match c {\n        .A => 1\n        .B => 0\n    } })\n}\n"
+      }
+    ]
+  },
+  {
+    "name": "v14",
+    "source": "namespace v14\n\npub enum C { A, B }\npub fn f(c: C, x: bool) -> str {\n    if x {\n        \"a\"\n    } else if match c { .A => true } {\n        \"b\"\n    } else {\n        \"c\"\n    }\n}\n",
+    "code": "non_exhaustive_match",
+    "message": "no arm matches `B`; add an arm for each, or a `_ =>` arm",
+    "s": 105,
+    "e": 127,
+    "fixes": [
+      {
+        "title": "Add the missing arm",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace v14\n\npub enum C { A, B }\npub fn f(c: C, x: bool) -> str {\n    if x {\n        \"a\"\n    } else if match c { .A => true, .B => false } {\n        \"b\"\n    } else {\n        \"c\"\n    }\n}\n"
+      }
+    ]
+  },
+  {
+    "name": "v15",
+    "source": "namespace v15\n\npub enum C { A, B }\npub fn g(n: u64) -> u64 { n }\npub fn f(c: C) -> u64 { g(match c { .A => 1 }) }\n",
+    "code": "non_exhaustive_match",
+    "message": "no arm matches `B`; add an arm for each, or a `_ =>` arm",
+    "s": 91,
+    "e": 110,
+    "fixes": [
+      {
+        "title": "Add the missing arm",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace v15\n\npub enum C { A, B }\npub fn g(n: u64) -> u64 { n }\npub fn f(c: C) -> u64 { g(match c { .A => 1, .B => 0 }) }\n"
+      }
+    ]
+  },
+  {
+    "name": "v16",
+    "source": "namespace v16\n\npub enum C { A, B }\ntest \"x\" {\n    let c: C = .A\n    match c {\n        .A => assert true\n    }\n}\n",
+    "code": "non_exhaustive_match",
+    "message": "no arm matches `B`; add an arm for each, or a `_ =>` arm",
+    "s": 68,
+    "e": 109,
+    "fixes": [
+      {
+        "title": "Add the missing arm",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace v16\n\npub enum C { A, B }\ntest \"x\" {\n    let c: C = .A\n    match c {\n        .A => assert true\n        .B => {}\n    }\n}\n"
+      }
+    ]
+  },
+  {
+    "name": "nb1",
+    "source": "namespace nb1\n\npub fn f(s: str) -> bool { text.starts_with(s, \"a\") }\n",
+    "code": "unbound_name",
+    "message": "text is not bound; did you mean std.Uuid.text or std.sys.IpAddr.text or std.sys.Ipv4Addr.text?",
+    "s": 42,
+    "e": 46,
+    "fixes": [
+      {
+        "title": "Use `std.text.starts_with`",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace nb1\n\npub fn f(s: str) -> bool { std.text.starts_with(s, \"a\") }\n"
+      }
+    ]
+  },
+  {
+    "name": "nb2",
+    "source": "namespace nb2\n\npub fn f(s: str) -> bool { std.starts_with(s, \"a\") }\n",
+    "code": "unbound_name",
+    "message": "std.starts_with is not bound; did you mean std.bytes.starts_with or std.text.starts_with?",
+    "s": 42,
+    "e": 57,
+    "fixes": [
+      {
+        "title": "Use `std.bytes.starts_with`",
+        "preferred": false,
+        "compiles": true,
+        "text": "namespace nb2\n\npub fn f(s: str) -> bool { std.bytes.starts_with(s, \"a\") }\n"
+      },
+      {
+        "title": "Use `std.text.starts_with`",
+        "preferred": false,
+        "compiles": true,
+        "text": "namespace nb2\n\npub fn f(s: str) -> bool { std.text.starts_with(s, \"a\") }\n"
+      }
+    ]
+  },
+  {
+    "name": "nb3",
+    "source": "namespace nb3\n\npub fn f() { sys.Stdio.eprintln(\"x\") }\n",
+    "code": "unbound_name",
+    "message": "sys.Stdio is not bound; did you mean std.sys.Stdio?",
+    "s": 28,
+    "e": 37,
+    "fixes": [
+      {
+        "title": "Use `std.sys.Stdio.eprintln`",
+        "preferred": true,
+        "compiles": false,
+        "text": "namespace nb3\n\npub fn f() { std.sys.Stdio.eprintln(\"x\") }\n"
+      }
+    ]
+  },
+  {
+    "name": "nb4",
+    "source": "namespace nb4\n\npub fn hello() -> u64 { 1 }\npub fn f() -> u64 { helo() }\n",
+    "code": "unbound_name",
+    "message": "helo is not bound; did you mean cli.help or nb4.hello?",
+    "s": 63,
+    "e": 69,
+    "fixes": [
+      {
+        "title": "Use `hello`",
+        "preferred": false,
+        "compiles": true,
+        "text": "namespace nb4\n\npub fn hello() -> u64 { 1 }\npub fn f() -> u64 { hello() }\n"
+      },
+      {
+        "title": "Use `cli.help`",
+        "preferred": false,
+        "compiles": false,
+        "text": "namespace nb4\n\npub fn hello() -> u64 { 1 }\npub fn f() -> u64 { cli.help() }\n"
+      }
+    ]
+  },
+  {
+    "name": "nb5",
+    "source": "namespace nb5\n\npub fn f() -> u64 { heap.live_bytes() }\n",
+    "code": "unbound_name",
+    "message": "heap is not bound; did you mean cli.help?",
+    "s": 35,
+    "e": 39,
+    "fixes": []
+  },
+  {
+    "name": "nb6",
+    "source": "namespace nb6\n\npub fn f(s: str) -> str { \"a ${text.trim(s)} b\" }\n",
+    "code": "unbound_name",
+    "message": "text is not bound; did you mean std.Uuid.text or std.sys.IpAddr.text or std.sys.Ipv4Addr.text?",
+    "s": 46,
+    "e": 50,
+    "fixes": [
+      {
+        "title": "Use `std.text.trim`",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace nb6\n\npub fn f(s: str) -> str { \"a ${std.text.trim(s)} b\" }\n"
+      }
+    ]
+  },
+  {
+    "name": "nb7",
+    "source": "namespace nb7\n\npub struct T { n: u64 }\npub const T.MAX: u64 = 3\npub fn f() -> str { \"at most $MAX\" }\n",
+    "code": "unbound_name",
+    "message": "MAX is not bound; did you mean nb7.T.MAX or std.f32.MAX or std.f64.MAX?; `$MAX` in a string interpolates `MAX`: write `$$` for a literal `$`",
+    "s": 93,
+    "e": 97,
+    "fixes": [
+      {
+        "title": "Use `T.MAX`",
+        "preferred": false,
+        "compiles": true,
+        "text": "namespace nb7\n\npub struct T { n: u64 }\npub const T.MAX: u64 = 3\npub fn f() -> str { \"at most ${T.MAX}\" }\n"
+      },
+      {
+        "title": "Use `std.f32.MAX`",
+        "preferred": false,
+        "compiles": true,
+        "text": "namespace nb7\n\npub struct T { n: u64 }\npub const T.MAX: u64 = 3\npub fn f() -> str { \"at most ${std.f32.MAX}\" }\n"
+      },
+      {
+        "title": "Use `std.f64.MAX`",
+        "preferred": false,
+        "compiles": true,
+        "text": "namespace nb7\n\npub struct T { n: u64 }\npub const T.MAX: u64 = 3\npub fn f() -> str { \"at most ${std.f64.MAX}\" }\n"
+      }
+    ]
+  },
+  {
+    "name": "a1",
+    "source": "namespace a1\n\npub fn f(n: u32, m: u32) -> u64 { n + m as u64 }\n",
+    "code": "syntax_error",
+    "message": "Blood has no `as` cast operator; use `.to_u64()` instead",
+    "s": 54,
+    "e": 56,
+    "fixes": [
+      {
+        "title": "Convert with `.to_u64()`",
+        "preferred": false,
+        "compiles": false,
+        "text": "namespace a1\n\npub fn f(n: u32, m: u32) -> u64 { n + m.to_u64() }\n"
+      },
+      {
+        "title": "Convert all of it with `.to_u64()`",
+        "preferred": false,
+        "compiles": true,
+        "text": "namespace a1\n\npub fn f(n: u32, m: u32) -> u64 { (n + m).to_u64() }\n"
+      }
+    ]
+  },
+  {
+    "name": "a2",
+    "source": "namespace a2\n\npub fn f(n: u64, m: u32) -> u64 { n + m as u64 }\n",
+    "code": "syntax_error",
+    "message": "Blood has no `as` cast operator; use `.to_u64()` instead",
+    "s": 54,
+    "e": 56,
+    "fixes": [
+      {
+        "title": "Convert with `.to_u64()`",
+        "preferred": false,
+        "compiles": true,
+        "text": "namespace a2\n\npub fn f(n: u64, m: u32) -> u64 { n + m.to_u64() }\n"
+      },
+      {
+        "title": "Convert all of it with `.to_u64()`",
+        "preferred": false,
+        "compiles": false,
+        "text": "namespace a2\n\npub fn f(n: u64, m: u32) -> u64 { (n + m).to_u64() }\n"
+      }
+    ]
+  },
+  {
+    "name": "a3",
+    "source": "namespace a3\n\npub fn f(n: u32) -> u64 { n as u64 }\n",
+    "code": "syntax_error",
+    "message": "Blood has no `as` cast operator; use `.to_u64()` instead",
+    "s": 42,
+    "e": 44,
+    "fixes": [
+      {
+        "title": "Convert with `.to_u64()`",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace a3\n\npub fn f(n: u32) -> u64 { n.to_u64() }\n"
+      }
+    ]
+  },
+  {
+    "name": "a4",
+    "source": "namespace a4\n\npub fn f(n: u32, m: u32) -> u64 { (n + m) as u64 }\n",
+    "code": "syntax_error",
+    "message": "Blood has no `as` cast operator; use `.to_u64()` instead",
+    "s": 56,
+    "e": 58,
+    "fixes": [
+      {
+        "title": "Convert with `.to_u64()`",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace a4\n\npub fn f(n: u32, m: u32) -> u64 { (n + m).to_u64() }\n"
+      }
+    ]
+  },
+  {
+    "name": "a5",
+    "source": "namespace a5\n\npub fn f(n: u32, m: u32, k: u32) -> u64 { let r = n + m * k as u64\n r }\n",
+    "code": "syntax_error",
+    "message": "Blood has no `as` cast operator; use `.to_u64()` instead",
+    "s": 74,
+    "e": 76,
+    "fixes": [
+      {
+        "title": "Convert with `.to_u64()`",
+        "preferred": false,
+        "compiles": false,
+        "text": "namespace a5\n\npub fn f(n: u32, m: u32, k: u32) -> u64 { let r = n + m * k.to_u64()\n r }\n"
+      },
+      {
+        "title": "Convert all of it with `.to_u64()`",
+        "preferred": false,
+        "compiles": true,
+        "text": "namespace a5\n\npub fn f(n: u32, m: u32, k: u32) -> u64 { let r = (n + m * k).to_u64()\n r }\n"
+      }
+    ]
+  },
+  {
+    "name": "a6",
+    "source": "namespace a6\n\npub fn f(n: i32) -> i64 { -n as i64 }\n",
+    "code": "syntax_error",
+    "message": "Blood has no `as` cast operator; use `.to_i64()` instead",
+    "s": 43,
+    "e": 45,
+    "fixes": [
+      {
+        "title": "Convert with `.to_i64()`",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace a6\n\npub fn f(n: i32) -> i64 { -n.to_i64() }\n"
+      }
+    ]
+  },
+  {
+    "name": "a7",
+    "source": "namespace a7\n\npub fn g(n: u64, m: u64) -> u64 { n + m }\npub fn f(n: u32, m: u32) -> u64 { g(1, n as u64) }\n",
+    "code": "syntax_error",
+    "message": "Blood has no `as` cast operator; use `.to_u64()` instead",
+    "s": 97,
+    "e": 99,
+    "fixes": [
+      {
+        "title": "Convert with `.to_u64()`",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace a7\n\npub fn g(n: u64, m: u64) -> u64 { n + m }\npub fn f(n: u32, m: u32) -> u64 { g(1, n.to_u64()) }\n"
+      }
+    ]
+  },
+  {
+    "name": "a8",
+    "source": "namespace a8\n\npub fn f(n: u32, m: u64) -> bool { m == n as u64 }\n",
+    "code": "syntax_error",
+    "message": "Blood has no `as` cast operator; use `.to_u64()` instead",
+    "s": 56,
+    "e": 58,
+    "fixes": [
+      {
+        "title": "Convert with `.to_u64()`",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace a8\n\npub fn f(n: u32, m: u64) -> bool { m == n.to_u64() }\n"
+      }
+    ]
+  },
+  {
+    "name": "a10",
+    "source": "namespace a10\n\npub fn f(n: u32) -> u64 { 1 << n as u64 }\n",
+    "code": "syntax_error",
+    "message": "Blood has no `as` cast operator; use `.to_u64()` instead",
+    "s": 48,
+    "e": 50,
+    "fixes": [
+      {
+        "title": "Convert with `.to_u64()`",
+        "preferred": false,
+        "compiles": true,
+        "text": "namespace a10\n\npub fn f(n: u32) -> u64 { 1 << n.to_u64() }\n"
+      },
+      {
+        "title": "Convert all of it with `.to_u64()`",
+        "preferred": false,
+        "compiles": true,
+        "text": "namespace a10\n\npub fn f(n: u32) -> u64 { (1 << n).to_u64() }\n"
+      }
+    ]
+  },
+  {
+    "name": "cc1",
+    "source": "namespace cc1\n\npub fn f() -> Vec<u64> { Vec::new() }\n",
+    "code": "syntax_error",
+    "message": "a path uses dots: `Vec.new`",
+    "s": 43,
+    "e": 43,
+    "fixes": [
+      {
+        "title": "Change to `Vec.new`",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace cc1\n\npub fn f() -> Vec<u64> { Vec.new() }\n"
+      }
+    ]
+  },
+  {
+    "name": "cc2",
+    "source": "namespace cc2\n\npub fn f(s: str) -> str { std::text::trim(s) }\n",
+    "code": "syntax_error",
+    "message": "a path uses dots: `std.text.trim`",
+    "s": 44,
+    "e": 44,
+    "fixes": [
+      {
+        "title": "Change to `std.text.trim`",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace cc2\n\npub fn f(s: str) -> str { std.text.trim(s) }\n"
+      }
+    ]
+  },
+  {
+    "name": "cc3",
+    "source": "namespace cc3\n\npub enum C { A, B }\npub fn f() -> C { C::A }\n",
+    "code": "syntax_error",
+    "message": "a path uses dots: `C.A`",
+    "s": 54,
+    "e": 54,
+    "fixes": [
+      {
+        "title": "Change to `C.A`",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace cc3\n\npub enum C { A, B }\npub fn f() -> C { C.A }\n"
+      }
+    ]
+  },
+  {
+    "name": "cc4",
+    "source": "namespace cc4\n\npub fn f(x: std::sys::IoError) -> u64 { 1 }\n",
+    "code": "syntax_error",
+    "message": "a path uses dots: `std.sys.IoError`",
+    "s": 30,
+    "e": 30,
+    "fixes": [
+      {
+        "title": "Change to `std.sys.IoError`",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace cc4\n\npub fn f(x: std.sys.IoError) -> u64 { 1 }\n"
+      }
+    ]
+  },
+  {
+    "name": "cc5",
+    "source": "namespace cc5\n\npub struct St { n: u64 }\npub fn St.new() -> St { St { n: 1 } }\npub fn f() -> u64 { St::new().n }\n",
+    "code": "syntax_error",
+    "message": "a path uses dots: `St.new`",
+    "s": 100,
+    "e": 100,
+    "fixes": [
+      {
+        "title": "Change to `St.new`",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace cc5\n\npub struct St { n: u64 }\npub fn St.new() -> St { St { n: 1 } }\npub fn f() -> u64 { St.new().n }\n"
+      }
+    ]
+  },
+  {
+    "name": "cc6",
+    "source": "namespace cc6\n\npub fn f() { let x: Vec::<u64> = [] }\n",
+    "code": "syntax_error",
+    "message": "type arguments follow the name directly: `Vec<u64>()`",
+    "s": 38,
+    "e": 39,
+    "fixes": [
+      {
+        "title": "Change to `Vec<u64>`",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace cc6\n\npub fn f() { let x: Vec<u64> = [] }\n"
+      }
+    ]
+  },
+  {
+    "name": "cc7",
+    "source": "namespace cc7\n\npub fn f() -> Vec<u64> { Vec::<u64>::new() }\n",
+    "code": "syntax_error",
+    "message": "a path uses dots, and type arguments come last: `Vec.new<u64>()`",
+    "s": 50,
+    "e": 50,
+    "fixes": [
+      {
+        "title": "Change to `Vec.new<u64>`",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace cc7\n\npub fn f() -> Vec<u64> { Vec.new<u64>() }\n"
+      }
+    ]
+  },
+  {
+    "name": "len1",
+    "source": "namespace len1\n\npub fn f(v: Vec<u64>) -> u64 { v.len }\n",
+    "code": "unknown_field",
+    "message": "no `len` field on this type: use one of the type's fields, or call the length method `x.len()`\nhint: no `len` field on this type: use one of the type's fields, or call the length method `x.len()`. `len` and `is_empty` are methods: write `v.len()` (on `str`, `[T]`, `[T; N]`, `Vec<T>`, `Map<K, V>`, `Set<T>` and `std.bytes.Bytes`) and `v.is_empty()`, and use `v.cap()` only where the collection declares it",
+    "s": 47,
+    "e": 52,
+    "fixes": [
+      {
+        "title": "Call `len()`",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace len1\n\npub fn f(v: Vec<u64>) -> u64 { v.len() }\n"
+      }
+    ]
+  },
+  {
+    "name": "len2",
+    "source": "namespace len2\n\npub fn f(v: Vec<u64>) -> bool { v.is_empty }\n",
+    "code": "unknown_field",
+    "message": "no `is_empty` field on std.Vec: it has `items`\nhint: no `is_empty` field on std.Vec: it has `items`. `len` and `is_empty` are methods: write `v.len()` (on `str`, `[T]`, `[T; N]`, `Vec<T>`, `Map<K, V>`, `Set<T>` and `std.bytes.Bytes`) and `v.is_empty()`, and use `v.cap()` only where the collection declares it",
+    "s": 48,
+    "e": 58,
+    "fixes": [
+      {
+        "title": "Call `is_empty()`",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace len2\n\npub fn f(v: Vec<u64>) -> bool { v.is_empty() }\n"
+      }
+    ]
+  },
+  {
+    "name": "len3",
+    "source": "namespace len3\n\npub struct St { n: u64 }\npub fn St.twice(s: St) -> u64 { s.n * 2 }\npub fn f(s: St) -> u64 { s.twice }\n",
+    "code": "unknown_field",
+    "message": "no `twice` field on len3.St: it has `n`",
+    "s": 108,
+    "e": 115,
+    "fixes": [
+      {
+        "title": "Call `twice()`",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace len3\n\npub struct St { n: u64 }\npub fn St.twice(s: St) -> u64 { s.n * 2 }\npub fn f(s: St) -> u64 { s.twice() }\n"
+      }
+    ]
+  },
+  {
+    "name": "len4",
+    "source": "namespace len4\n\npub fn f(v: Vec<u64>) -> bool { v.len > 3 }\n",
+    "code": "unknown_field",
+    "message": "no `len` field on this type: use one of the type's fields, or call the length method `x.len()`\nhint: no `len` field on this type: use one of the type's fields, or call the length method `x.len()`. `len` and `is_empty` are methods: write `v.len()` (on `str`, `[T]`, `[T; N]`, `Vec<T>`, `Map<K, V>`, `Set<T>` and `std.bytes.Bytes`) and `v.is_empty()`, and use `v.cap()` only where the collection declares it",
+    "s": 48,
+    "e": 53,
+    "fixes": [
+      {
+        "title": "Call `len()`",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace len4\n\npub fn f(v: Vec<u64>) -> bool { v.len() > 3 }\n"
+      }
+    ]
+  },
+  {
+    "name": "len5",
+    "source": "namespace len5\n\npub fn f(v: Vec<u64>, i: u64) -> bool { i < v.len }\n",
+    "code": "unknown_field",
+    "message": "no `len` field on this type: use one of the type's fields, or call the length method `x.len()`\nhint: no `len` field on this type: use one of the type's fields, or call the length method `x.len()`. `len` and `is_empty` are methods: write `v.len()` (on `str`, `[T]`, `[T; N]`, `Vec<T>`, `Map<K, V>`, `Set<T>` and `std.bytes.Bytes`) and `v.is_empty()`, and use `v.cap()` only where the collection declares it",
+    "s": 60,
+    "e": 65,
+    "fixes": [
+      {
+        "title": "Call `len()`",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace len5\n\npub fn f(v: Vec<u64>, i: u64) -> bool { i < v.len() }\n"
+      }
+    ]
+  },
+  {
+    "name": "len8",
+    "source": "namespace len8\n\npub fn f(v: Vec<u64>) -> u64 { v.get }\n",
+    "code": "unknown_field",
+    "message": "no `get` field on std.Vec: it has `items`",
+    "s": 47,
+    "e": 52,
+    "fixes": []
+  },
+  {
+    "name": "len9",
+    "source": "namespace len9\n\npub fn f(v: Vec<Vec<u64>>) -> u64 { v[0].len }\n",
+    "code": "unknown_field",
+    "message": "no `len` field on this type: use one of the type's fields, or call the length method `x.len()`\nhint: no `len` field on this type: use one of the type's fields, or call the length method `x.len()`. `len` and `is_empty` are methods: write `v.len()` (on `str`, `[T]`, `[T; N]`, `Vec<T>`, `Map<K, V>`, `Set<T>` and `std.bytes.Bytes`) and `v.is_empty()`, and use `v.cap()` only where the collection declares it",
+    "s": 52,
+    "e": 60,
+    "fixes": [
+      {
+        "title": "Call `len()`",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace len9\n\npub fn f(v: Vec<Vec<u64>>) -> u64 { v[0].len() }\n"
+      }
+    ]
+  },
+  {
+    "name": "cc8",
+    "source": "namespace cc8\n\npub fn f() -> Vec<u64> { Vec<u64>::new() }\n",
+    "code": "syntax_error",
+    "message": "a path uses dots, and type arguments come last: `Vec.new<u64>()`",
+    "s": 48,
+    "e": 48,
+    "fixes": [
+      {
+        "title": "Change to `Vec.new<u64>`",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace cc8\n\npub fn f() -> Vec<u64> { Vec.new<u64>() }\n"
+      }
+    ]
+  },
+  {
+    "name": "cc9",
+    "source": "namespace cc9\n\npub fn f(s: str) -> str { \"a ${std::text::trim(s)}\" }\n",
+    "code": "syntax_error",
+    "message": "a path uses dots: `std.text.trim`",
+    "s": 49,
+    "e": 49,
+    "fixes": [
+      {
+        "title": "Change to `std.text.trim`",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace cc9\n\npub fn f(s: str) -> str { \"a ${std.text.trim(s)}\" }\n"
+      }
+    ]
+  },
+  {
+    "name": "len10",
+    "source": "namespace len10\n\npub struct St { n: u64 }\npub fn St.twice(s: St) -> u64 { s.n * 2 }\npub fn f(s: St) -> str { \"n ${s.twice}\" }\n",
+    "code": "unknown_field",
+    "message": "no `twice` field on len10.St: it has `n`",
+    "s": 114,
+    "e": 121,
+    "fixes": [
+      {
+        "title": "Call `twice()`",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace len10\n\npub struct St { n: u64 }\npub fn St.twice(s: St) -> u64 { s.n * 2 }\npub fn f(s: St) -> str { \"n ${s.twice()}\" }\n"
+      }
+    ]
+  },
+  {
+    "name": "cc10",
+    "source": "namespace cc10\n\npub fn f(n: u64) -> bool { n > std::u64::MAX }\n",
+    "code": "syntax_error",
+    "message": "a path uses dots: `std.u64.MAX`",
+    "s": 50,
+    "e": 50,
+    "fixes": [
+      {
+        "title": "Change to `std.u64.MAX`",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace cc10\n\npub fn f(n: u64) -> bool { n > std.u64.MAX }\n"
+      }
+    ]
+  },
+  {
+    "name": "cc11",
+    "source": "namespace cc11\n\npub fn f(n: u64) -> bool { n < std::u64::MAX }\n",
+    "code": "syntax_error",
+    "message": "a path uses dots: `std.u64.MAX`",
+    "s": 50,
+    "e": 50,
+    "fixes": [
+      {
+        "title": "Change to `std.u64.MAX`",
+        "preferred": true,
+        "compiles": true,
+        "text": "namespace cc11\n\npub fn f(n: u64) -> bool { n < std.u64.MAX }\n"
+      }
+    ]
+  }
+]

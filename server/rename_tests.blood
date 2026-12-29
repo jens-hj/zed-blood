@@ -1,0 +1,144 @@
+/// Renames: what they write, and what they refuse.
+namespace server.project_tests
+
+/// The files that a rename changes, as they are then, or why it was refused.
+fn renamed(files: [(str, str)], to: str) -> Result<Vec<(str, str)>, str> {
+    let p = project(files)
+    let .Some(found) = server.Search.at(p.ws, p.file, p.at) else { return .Err("nothing to rename") }
+    let search = found
+    while search.step(p.ws) {}
+    let work = server.Renaming.new(p.ws, move search, to)
+    while work.step(mut p.ws) {}
+    match work.outcome {
+        .Ok(all) => .Ok([(p.name(f.file), server.apply_edits(p.ws.files[f.file].text, f.edits.clone())) for f in all])
+        .Err(why) => .Err("$why")
+    }
+}
+
+/// The same for a program of one file.
+fn rename_one(source: str, to: str) -> str {
+    match renamed([("main.blood", source.clone())], to) {
+        .Ok(files) => if files.is_empty() { "nothing" } else { files[0].1.clone() }
+        .Err(why) => why.clone()
+    }
+}
+
+test "renames a local, shadowing and strings included" {
+    let out = rename_one("namespace a\nfn f(n: u64) -> str {\n    let co‸unt = n\n    let g = { count => count }\n    \"$$count $${count + 1} count\"\n}\n", "total")
+    assert out == "namespace a\nfn f(n: u64) -> str {\n    let total = n\n    let g = { count => count }\n    \"$$total $${total + 1} count\"\n}\n"
+}
+
+test "renames a field across files, and spells out what was short" {
+    let out = renamed([
+        ("a.blood", "namespace a\npub struct P { na‸me: str, age: u64 }\n"),
+        ("b.blood", "namespace b\nfn f(name: str) -> str {\n    let p = a.P { name, age: 1 }\n    let q = other(name)\n    p.name\n}\n"),
+    ], "title")
+    let .Ok(files) = out else { fail std.NotFound {} }
+    assert files[0].1 == "namespace a\npub struct P { title: str, age: u64 }\n"
+    assert files[1].1 == "namespace b\nfn f(name: str) -> str {\n    let p = a.P { title: name, age: 1 }\n    let q = other(name)\n    p.title\n}\n"
+}
+
+test "a field and a local of the same name are two things" {
+    let source = "namespace a\npub struct P { cou‸nt: u64 }\nfn log(n: u64) {}\npub fn f() -> P {\n    let count = 3u64\n    log(count)\n    count.to_string()\n    P { count: 1 }\n}\n"
+    assert rename_one(source, "total") == source.replace("cou‸nt", "total").replace("{ count: 1", "{ total: 1")
+    assert rename_one("namespace rn\nstruct Line { id: u64 }\nfn f(i‸d: u64) -> Line { Line { id } }\n", "number") == "namespace rn\nstruct Line { id: u64 }\nfn f(number: u64) -> Line { Line { id: number } }\n"
+    assert rename_one("namespace rn\nstruct Line { i‸d: u64 }\nfn f(id: u64) -> Line { Line { id } }\n", "number") == "namespace rn\nstruct Line { number: u64 }\nfn f(id: u64) -> Line { Line { number: id } }\n"
+}
+
+test "refuses what it cannot place" {
+    assert rename_one("namespace a\nstruct P { na‸me: str }\nfn f(x: Unknown) { x.name }\n", "title").contains("Cannot rename safely")
+    assert rename_one("namespace a\nfn f(v: Vec<u64>) { v.pu‸sh(1) }\n", "add").contains("standard library")
+    assert rename_one("namespace a\nfn f‸() {}\n", "let").contains("not a valid name")
+}
+
+/// Whether a rename is refused because the new name is taken in that line.
+fn taken(source: str, to: str, line: u64) -> bool { rename_one("namespace rn\n\n$source\n", to) == "`$to` already exists here (main.blood:$line)" }
+
+test "refuses a local whose new name means something" {
+    // One that a later one would catch, and one that would catch an earlier one.
+    assert taken("fn f() -> u64 {\n    let to‸tal = 10u64\n    let extra = 5u64\n    total + extra\n}", "extra", 6)
+    assert taken("fn f() -> u64 {\n    let total = 10u64\n    let ex‸tra = 5u64\n    total + extra\n}", "total", 6)
+    assert taken("fn helper() -> u64 { 2 }\nfn f(n: u64) -> u64 { let ar‸ea = n\n    helper() + area }", "helper", 5)
+    assert taken("fn f(a‸: u64, b: u64) -> u64 { b }", "b", 3)
+    assert taken("fn f(a‸: u64) -> u64 { let g = { b => a + b }\n    g(1) }", "b", 3)
+    assert taken("fn f(a‸: u64, n: u64) -> str { let b = n\n    \"$$a $$b\" }", "b", 4)
+}
+
+test "refuses a declaration whose new name means something" {
+    assert taken("fn area() -> u64 { 1 }\nfn hel‸per() -> u64 { 2 }", "area", 3)
+    assert taken("fn hel‸per() -> u64 { 2 }\nfn f(area: u64) -> u64 { helper() + area }", "area", 4)
+    assert taken("struct S { a‸: u64, b: u64 }\nfn f(s: S) -> u64 { s.a + s.b }", "b", 3)
+    assert taken("enum E { A‸, B }\nfn f() -> E { .A }", "B", 3)
+    assert taken("enum E { A‸, B }\nfn E.make() -> E { .A }", "make", 4)
+    assert taken("struct Li‸ne { n: u64 }\nfn f(x: Vec<Line>) -> u64 { x.len() }", "Vec", 4)
+    let other = [("a.blood", "namespace rn\nfn hel‸per() -> u64 { 2 }\n"), ("b.blood", "namespace rn\nfn g() -> u64 { std_total() + total }\n")]
+    assert renamed(other, "total") is .Err(why) && why == "`total` already exists here (b.blood:2)"
+    assert renamed(other, "amount") is .Ok(_)
+}
+
+test "allows a name that is elsewhere" {
+    let block = rename_one("namespace rn\nfn f() -> u64 {\n    if true { let a = 1u64\n        a } else { let b‸ = 2u64\n        b }\n}\n", "a")
+    assert block == "namespace rn\nfn f() -> u64 {\n    if true { let a = 1u64\n        a } else { let a = 2u64\n        a }\n}\n"
+    assert rename_one("namespace rn\nfn hel‸per() -> u64 { 2 }\nfn f(area: u64) -> u64 { area }\n", "area") == "namespace rn\nfn area() -> u64 { 2 }\nfn f(area: u64) -> u64 { area }\n"
+    assert rename_one("namespace rn\nstruct S { a‸: u64 }\nfn f(s: S, b: u64) -> u64 { s.a + b }\n", "b") == "namespace rn\nstruct S { b: u64 }\nfn f(s: S, b: u64) -> u64 { s.b + b }\n"
+    let kind = "namespace rn\nenum Ki‸nd { Leaf, Node }\nfn f() -> Kind { .Leaf }\nfn g() -> Kind { Kind.Leaf }\n"
+    assert rename_one(kind, "Leaf") == kind.replace("‸", "").replace("Kind", "Leaf")
+}
+
+test "calls elsewhere that name a parameter follow" {
+    let out = renamed([("a.blood", "namespace rn\npub fn go(co‸unt: u64) -> u64 { count }\n"), ("b.blood", "namespace other\nfn g(count: u64) -> u64 { rn.go(count: count) }\n")], "n")
+    let .Ok(files) = out else { fail std.NotFound {} }
+    assert files == [("a.blood", "namespace rn\npub fn go(n: u64) -> u64 { n }\n"), ("b.blood", "namespace other\nfn g(count: u64) -> u64 { rn.go(n: count) }\n")]
+}
+
+test "names nobody can place stand in the way only where they could be meant" {
+    let out = rename_one("namespace rn\nfn go(co‸unt: u64) -> u64 { count }\nfn g() { other(count: 1); let s = Strange { count: 2 }; count }\n", "n")
+    assert out == "namespace rn\nfn go(n: u64) -> u64 { n }\nfn g() { other(count: 1); let s = Strange { count: 2 }; count }\n"
+}
+
+test "main keeps its name, and a manifest follows" {
+    assert rename_one("namespace app\nfn mai‸n() {}\n", "start") == "`main` is what `blood run` starts and cannot have another name"
+    assert rename_one("namespace app\nfn mai‸n(n: u64) {}\n", "start") == "namespace app\nfn start(n: u64) {}\n"
+    let out = renamed([("package.blood", "Package {\n    name: \"app\"\n    entry: \"app.root\"\n}\n"), ("main.blood", "namespace app\nfn ro‸ot() {}\n")], "start")
+    let .Ok(files) = out else { fail std.NotFound {} }
+    assert files == [("main.blood", "namespace app\nfn start() {}\n"), ("package.blood", "Package {\n    name: \"app\"\n    entry: \"app.start\"\n}\n")]
+}
+
+const CARRIED: str = "namespace rn
+trait Area { fn area(x: Self) -> u64; fn sides(x: Self) -> u64; }
+struct Sq { s: u64 }
+struct Dot {}
+impl Area for Sq { fn area(x: Sq) -> u64 { x.s } fn sides(x: Sq) -> u64 { 4 } }
+impl rn.Area for Dot { fn area(x: Dot) -> u64 { 0 } fn sides(x: Dot) -> u64 { 0 } }
+service Log { fn say(t: str); }
+layer Quiet: Log needs { std.sys.Stdio } { fn say(t: str) {} }
+fn f(s: Sq) -> u64 needs { Log } { Log.say(\"area\"); s.area() + Sq.area(s) }
+"
+
+test "an operation keeps the name of those that carry it out, wherever the rename begins" {
+    for start in ["trait Area { fn ar", "impl Area for Sq { fn ar", "for Dot { fn ar", "s.ar"] {
+        assert rename_one(CARRIED.replace(start, "$start‸"), "size") == CARRIED.replace("fn area", "fn size").replace(".area", ".size")
+    }
+    assert rename_one(CARRIED.replace("Log { fn sa", "Log { fn sa‸"), "tell") == CARRIED.replace("fn say", "fn tell").replace(".say", ".tell")
+    assert rename_one(CARRIED.replace("for Dot { fn ar", "for Dot { fn ar‸"), "sides").contains("already exists here")
+}
+
+test "what the library or something unknown asks for keeps its name" {
+    for (asked, why) in [("Clone", "`clone` belongs to the standard library"), ("far.Copies", "Cannot rename safely: `clone` belongs to `far.Copies`, which is not indexed")] {
+        assert rename_one("namespace rn\nstruct Sq { s: u64 }\nimpl $asked for Sq { fn cl‸one(x: Sq) -> Sq { x } }\n", "copy") == why
+    }
+}
+
+const TWO: str = "namespace rn\nenum Sig { Int, Term }\nenum Val { In‸t, Str { n: u64 } }\nfn open(s: Vec<Sig>, one: [Sig]) {}\nfn get(n: u64) -> Option<Val> { .None }\n"
+
+test "a variant in a list or in the pattern of a let is that of the type asked for" {
+    let source = "${TWO}fn f() {\n    open([.Term, .Int], one: [.Int])\n    let .Some(.Int) = get(1) else { return }\n    let v: Vec<Val> = [.Str { n: 1 }, .Int]\n}\n"
+    assert rename_one(source, "Num") == source.replace("In‸t", "Num").replace(".Some(.Int)", ".Some(.Num)").replace("}, .Int]", "}, .Num]")
+}
+
+test "a variant that only its name speaks for is shown but not renamed" {
+    let source = "${TWO.replace("Int, Term", "Term")}fn f() { far(.Int) }\n"
+    assert rename_one(source, "Num").starts_with("Cannot rename safely: `Int` at main.blood:6 may or may not")
+    let p = only(source)
+    assert server.highlights(p.ws, p.file, p.at).len() == 2
+}

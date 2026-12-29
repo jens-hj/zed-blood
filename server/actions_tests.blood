@@ -1,0 +1,109 @@
+/// Quick fixes, and what is offered where nothing is wrong.
+namespace server.project_tests
+
+/// An error as `blood lsp` words it, with every fix we offer. `server.real` compiles those that say so.
+@derive(std.Json)
+pub struct Recorded {
+    pub name: str
+    pub source: str
+    pub code: str
+    pub message: str
+    pub s: u64
+    pub e: u64
+    pub fixes: Vec<RecordedFix>
+}
+
+@derive(std.Json)
+pub struct RecordedFix {
+    pub title: str
+    pub preferred: bool
+    pub compiles: bool
+    pub text: str
+}
+
+pub fn recorded() -> Vec<Recorded> needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, std.Malformed } { std.json.decode<Vec<Recorded>>(std.sys.Fs.read_text("recorded/fixes.json")?)? }
+
+fn Project.actions(p: Project, problems: [server.Problem]) -> Vec<server.Action> { server.code_actions(p.ws, p.file, p.at, p.at, problems) }
+
+fn Project.apply(p: Project, a: server.Action) -> str { server.apply_edits(p.text(), a.edits.clone()) }
+
+test "fixes what the compiler was recorded to say" {
+    provide { std.sys.Host } {
+        let all = recorded()?
+        assert all.len() > 50
+        for r in all {
+            let p = only(r.source)
+            let found = p.actions([server.Problem { code: r.code.clone(), message: r.message.clone(), s: r.s, e: r.e }])
+            let got = ["${a.preferred} ${a.title}\n${p.apply(a)}" for a in found if a.problem is .Some(_)]
+            assert "${r.name}\n${std.text.join(got, "\n")}" == "${r.name}\n${std.text.join(["${f.preferred} ${f.title}\n${f.text}" for f in r.fixes], "\n")}"
+            // Only what compiles is the one to take. This one has the right name, which then asks for a `needs`.
+            assert r.name == "nb3" || !r.fixes.any { f => f.preferred && !f.compiles }
+        }
+    }
+}
+
+/// What the first action makes of a text with a problem at the last `target`.
+fn fixed(files: [(str, str)], code: str, message: str, target: str) -> str {
+    let p = project(files)
+    let s = p.text().len() - target.len()
+    while s > 0 && !p.text()[s..].starts_with(target) { s -= 1 }
+    p.at = s
+    let found = p.actions([server.Problem { code: "$code", message: "$message", s, e: s + target.len() }])
+    if found.is_empty() { "nothing" } else { p.apply(found[0]) }
+}
+
+fn fix_one(source: str, code: str, message: str, target: str) -> str { fixed([("main.blood", source.clone())], code, message, target) }
+
+test "failures and services go where they belong" {
+    assert fix_one("namespace a\nstruct B { n: u64 }\nfn g() fails { B } {}\nfn f() -> u64 needs { S } {\n    g()?\n}\n", "unhandled_failure", "`a.B` is not handled here — add `a.B` to this", "g()?")
+        == "namespace a\nstruct B { n: u64 }\nfn g() fails { B } {}\nfn f() -> u64 needs { S } fails { B } {\n    g()?\n}\n"
+    assert fix_one("namespace a\nstruct A {}\nstruct B {}\nfn f() fails { A } {\n    g()\n}\n", "unhandled_failure", "`a.g` raises `a.B`, which is not handled here", "g()")
+        == "namespace a\nstruct A {}\nstruct B {}\nfn f() fails { A, B } {\n    g()?\n}\n"
+    assert fix_one("namespace a\nfn f() fails { E } {\n    x()\n}\n", "service_wiring", "this call needs `std.sys.Stdio`, which", "x()")
+        == "namespace a\nfn f() needs { std.sys.Stdio } fails { E } {\n    x()\n}\n"
+}
+
+test "missing fields and arms are filled in" {
+    // A local of the same name goes in.
+    assert fix_one("$SHOP\nfn f(sku: str) -> Line { Line { qty: 2 } }", "missing_struct_field", "missing struct field: sku", "Line { qty: 2 }") == "$SHOP\nfn f(sku: str) -> Line { Line { qty: 2, sku } }"
+    assert fix_one("$SHOP\nfn f(s: Status) {\n    match s {\n        .Open => {}\n    }\n}\n", "non_exhaustive_match", "no arm matches `Paid`, `Refunded`; add an arm", "match s {")
+        == "$SHOP\nfn f(s: Status) {\n    match s {\n        .Open => {}\n        .Paid(at) => {}\n        .Refunded { at, reason } => {}\n    }\n}\n"
+}
+
+test "names, casts and old words are put right" {
+    assert fixed([("u.blood", "namespace util\npub fn half(n: u64) -> u64 { n / 2 }\n"), ("main.blood", "namespace a\nfn f() -> u64 { half(2) }‸")], "unbound_name", "half is not bound", "half(2)")
+        == "namespace a\nfn f() -> u64 { util.half(2) }"
+    assert fix_one("namespace a\nfn f(x: u32) -> u64 { x as u64 }", "syntax_error", "Blood has no `as` cast operator; use `.to_u64()` instead", "as") == "namespace a\nfn f(x: u32) -> u64 { x.to_u64() }"
+    assert fix_one("namespace a\nfn f(x: u64) -> u32 { x + 1 }", "type_mismatch", "expected `u32`, found `u64`: convert it with `.to_u32()`", "x + 1") == "namespace a\nfn f(x: u64) -> u32 { (x + 1).to_u32() }"
+    assert fix_one("namespace a\nfn f() { let mut x = 1 }", "old_syntax", "`let mut` was removed; write `let` instead", "mut") == "namespace a\nfn f() { let x = 1 }"
+    // One that the compiler provides has no clauses to add to.
+    assert fix_one("namespace a\nfn f() -> u64 = @intrinsic(\"x\")", "service_wiring", "this call needs `std.sys.Stdio`, which", "intrinsic") == "nothing"
+}
+
+/// The text after the action whose title has `what` in it, with four spaces as a tab when `tabs`.
+fn assisted(source: str, what: str) -> str {
+    let p = only(source)
+    for a in p.actions([]) { if a.title.contains(what) { return p.apply(a) } }
+    "nothing"
+}
+
+test "offers what a trait, a match or a let lacks" {
+    assert assisted("namespace a\nfn f(v: Vec<u64>) {\n    let co‸unt = v.len()\n}", "Annotate") == "namespace a\nfn f(v: Vec<u64>) {\n    let count: u64 = v.len()\n}"
+    assert assisted("namespace a\nfn f(v: Vec<u64>) {\n    let ‸_ = v.len()\n}", "Annotate") == "nothing"
+    let one = "namespace a\ntrait T { fn one(x: Self) -> u64; fn two(x: Self); }\nstruct S {}\nimpl T fo‸r S {\n    fn two(x: S) {}\n}\n"
+    assert assisted(one, "missing function") == one.replace("‸", "").replace("(x: S) {}\n", "(x: S) {}\n    fn one(x: Self) -> u64 {\n    }\n")
+    // New lines are indented the way the file is.
+    let tabs = "namespace a\ntrait T {\n\tfn one(x: Self) -> u64;\n}\nstruct S {}\nimpl T fo‸r S {}\n"
+    assert assisted(tabs, "missing function") == tabs.replace("fo‸r S {}", "for S {\n\tfn one(x: Self) -> u64 {\n\t}\n}")
+    assert assisted("$SHOP\nfn f(s: Status) {\n\tma‸tch s {}\n}\n".replace("    ", "\t"), "arms").contains("\n\tmatch s {\n\t\t.Open => {}\n")
+}
+
+test "offers one way to add arms, not two" {
+    let p = only("$SHOP\nfn f(s: Status) {\n    ‸match s {\n        .Open => {}\n    }\n}\n")
+    let found = p.actions([server.Problem { code: "non_exhaustive_match", message: "no arm matches `Paid`, `Refunded`", s: p.at, e: p.at + 5 }])
+    assert [a.title.clone() for a in found] == ["Add the missing arms"]
+}
+
+test "a function body has no missing fields" {
+    for ret in ["Line", "Vec<Line>", "Line fails { TooMany }"] { assert only("$SHOP\nfn f(q: u64) -> $ret {\n    ‸\n}").actions([]).is_empty() }
+}

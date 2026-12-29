@@ -1,0 +1,187 @@
+/// Where names lead, who uses them, and who calls whom.
+namespace server.project_tests
+
+fn Project.hover(p: Project) -> str { if server.hover(p.ws, p.file, p.at) is .Some(h) { h.text.clone() } else { "" } }
+
+/// The text at some places, each with what is before it in its line.
+fn Project.at_places(p: Project, places: [server.Place]) -> Vec<str> { [p.at_place(q) for q in places] }
+
+fn Project.at_place(p: Project, q: server.Place) -> str {
+    let text = p.ws.files[q.file].text
+    "${text[server.line_start(text, q.s)..q.s].trim()}|${text[q.s..q.e]}"
+}
+
+fn hover_in(body: str) -> str { only("$SHOP\nfn f(line: Line) {\n    $body\n}").hover() }
+
+test "hover on a local, a field and a function" {
+    assert hover_in("let tot‸al = line.total(2)").contains("let total: u64")
+    assert hover_in("li‸ne.qty").contains("line: Line")
+    let field = hover_in("line.q‸ty")
+    assert field.contains("pub qty: u64 = 1") && field.contains("Field of `shop.Line`")
+    assert hover_in("line.tot‸al(2)").contains("fn shop.Line.total")
+    assert hover_in(r#""${line.s‸ku}""#).contains("sku: str")
+    assert hover_in("\"li‸ne\"") == ""
+}
+
+test "a field is found through what a local holds" {
+    let p = only("$SHOP\nfn f(v: Vec<Line>) {\n    let first = v[0]\n    first.sk‸u\n}")
+    assert p.at_places(server.definition(p.ws, p.file, p.at)) == ["pub|sku"]
+}
+
+test "a library name leads to its line in the list of signatures" {
+    let p = only("namespace a\nfn f(v: Vec<u64>) { v.pu‸sh(1) }")
+    let found = server.definition(p.ws, p.file, p.at)
+    assert found.len() == 1 && p.ws.files[found[0].file].path == "/lib/std.sig" && found[0].s == 3
+}
+
+test "the definition of a type is looked for inside containers" {
+    let p = only("$SHOP\nfn f(li‸nes: Vec<Line>) {}")
+    assert p.at_places(server.type_definition(p.ws, p.file, p.at)) == ["pub struct|Line"]
+}
+
+test "implementations of a trait function, and of a type inside a service" {
+    let p = only("namespace a\ntrait Area { fn ar‸ea(x: Self) -> u64; }\nstruct Sq { s: u64 }\nimpl Area for Sq { fn area(x: Sq) -> u64 { x.s } }")
+    assert p.at_places(server.implementations(p.ws, p.file, p.at)) == ["impl Area for Sq { fn|area"]
+    let inner = only("namespace a\nservice Fs { fn go(); }\nlayer Fs.Live: Fs { fn go() {} }\nstruct Fs.Lo‸ck {}\n")
+    assert server.implementations(inner.ws, inner.file, inner.at).is_empty()
+}
+
+test "hints skip what the code already says" {
+    let p = only("$SHOP\nfn go(count: u64, loud: bool, n: u64) {}\nfn f(v: Vec<Line>) {\n    let a = v.len()\n    let b = \"x\"\n    let c: u64 = 1\n    let d = Line { sku: \"a\" }\n    go(3, true, 4)\n}")
+    let hints = server.inlay_hints(p.ws, p.file, 0, p.text().len(), server.HintKinds { types: true, arguments: true })
+    assert [h.label.clone() for h in hints] == [": u64", "count:", "loud:"]
+}
+
+// Uses
+
+/// The uses of what stands at a place. The `qty` of `Line { qty }` is a field and a local, and goes into `both`.
+fn uses(p: Project, file: u64, at: u64, mut both: Vec<str>) -> Vec<str> {
+    let .Some(found) = server.Search.at(p.ws, file, at) else { return [] }
+    let search = found
+    while search.step(p.ws) {}
+    let out: Vec<str> = []
+    for f in search.sure {
+        let place = "${f.place.file}:${f.place.s}"
+        if f.both { both.push(place) } else { out.push(place) }
+    }
+    out.sort()
+    out
+}
+
+const USER: str = r#"
+
+struct Box { qty: u64, line: shop.Line }
+
+fn Box.total(b: Box, qty: u64) -> u64 { b.qty * qty + b.line.total(price: qty) }
+
+fn sum(lines: Vec<shop.Line>, qty: u64) -> u64 {
+    let total = 0u64
+    for line in lines { total += line.total(qty) }
+    let line = { let qty = total; shop.Line { sku: "$qty of ${qty + total}", qty } }
+    let boxes = lines.map { line => Box { qty: line.qty, line } }
+    if boxes.get(0) is .Some(b) { total = b.total(b.qty) } else { let total = line.qty; sum(lines, total) }
+    match shop.Status.Paid { at: total } { .Paid(at) => at + qty, .Refunded(at, _) => { let qty = at; qty }, _ => total }
+}
+"#
+
+test "uses found together are those found one by one" {
+    let p = project([("shop.blood", SHOP), ("u1.blood", "namespace shop.u1$USER"), ("u2.blood", "namespace shop.u2$USER")])
+    // Every name with the key of what it means.
+    let names: Vec<(str, str, bool, str)> = []
+    for file in 0..3u64 {
+        let .Some(c) = p.ws.open_code(file) else { continue }
+        for list in [p.ws.files[file].content.code[..], p.ws.files[file].content.holes[..]] {
+            for t in list {
+                if !(t.kind is .Name) { continue }
+                let .Some(sym) = c.symbol_at(t.s + 1) else { continue }
+                let key = p.ws.key_of(sym, file)
+                if !key.is_empty() { names.push(("$file:${t.s}", "$file $key", sym.in_one_file(), "$key ${p.ws.files[file].text[t.s..t.e]}")) }
+            }
+        }
+    }
+    let looked: u64 = 0
+    for n in names {
+        let at = std.text.split(n.0, ":")
+        let both: Vec<str> = []
+        let got = uses(p, std.num.parse_u64(at[0]) ?? 0, (std.num.parse_u64(at[1]) ?? 0) + 1, mut both)
+        let want = [other.0.clone() for other in names if (if n.2 { other.1 == n.1 && other.3 == n.3 } else { other.3 == n.3 }) && !both.contains(other.0)]
+        want.sort()
+        assert "${n.3}: ${std.text.join(got, " ")}" == "${n.3}: ${std.text.join(want, " ")}"
+        looked += 1
+    }
+    assert looked > 150
+}
+
+test "a search that others interrupt answers for the text as it is then" {
+    let body = "fn f(l: shop.Line) -> u64 { l.total(1) }\n"
+    let files: Vec<(str, str)> = [("shop.blood", SHOP.replace("Line.total", "Line.to‸tal"))]
+    for n in 0..8 { files.push(("u$n.blood", "namespace u$n\n${body.repeat(40)}")) }
+    let p = project(files)
+    let .Some(found) = server.Search.at(p.ws, p.file, p.at) else { fail std.NotFound {} }
+    let search = found
+    p.edit("u0.blood", "namespace u0\n\n$body")
+    while search.step(p.ws) {}
+    assert "${search.sure.len()} ${search.unsure.len()} ${search.likely.len()}" == "282 0 0"
+    assert [f.place.s for f in search.sure if f.place.file == 1] == [44]
+    p.edit("u0.blood", "namespace u0\n")
+    assert server.Renaming.new(p.ws, move search, "sum").outcome is .Err(why) && why.contains("changed meanwhile")
+}
+
+// Calls
+
+const CALLS: str = r#"namespace a
+
+trait Area { fn area(x: Self) -> u64; }
+struct Sq { s: u64 }
+impl Area for Sq { fn area(x: Sq) -> u64 { half(x.s) } }
+
+fn half(n: u64) -> u64 { n / 2 }
+fn grow(n: u64) -> u64 { if n > 9 { n } else { grow(n + half(n)) + half(1) } }
+fn all(v: Vec<u64>) -> Vec<u64> { v.map(half) }
+fn size(s: Sq) -> str { "${s.area()} of ${half(2)}" }
+const SIZE: u64 = half(8)
+
+service Log { fn say(t: str); }
+layer Quiet: Log { fn say(t: str) { half(1) } }
+fn talk() needs { Log } { Log.say("half") }
+
+test "halves" { assert half(4) == 2 }
+prop "never more"(n: u64) { let _ = half(n) <= n }
+"#
+
+fn counted(p: Project, calls: [server.Call]) -> str { std.text.join(["${p.ws.decl(c.id).name} ${c.at.len()}" for c in calls], ", ") }
+
+/// The function meant right behind `target`, who calls it and what it calls.
+fn calls(target: str) -> (str, str, str) {
+    let p = only(CALLS.replace(target, "$target‸"))
+    let .Some(id) = server.call_at(p.ws, p.file, p.at) else { return ("", "", "") }
+    let search = server.Search.of(p.ws, p.file, id)
+    while search.step(p.ws) {}
+    (p.ws.decl(id).name.clone(), counted(p, server.incoming_calls(p.ws, id, search)), counted(p, server.outgoing_calls(p.ws, id)))
+}
+
+test "every mention in a body is a call, also in a test, a constant and a string" {
+    assert calls("fn half").1 == "area 1, grow 2, all 1, size 1, SIZE 1, say 1, halves 1, never more 1"
+}
+
+test "who calls and what is called" {
+    // It is on both sides.
+    assert calls("fn grow") == ("grow", "grow 1", "grow 1, half 2")
+    assert calls("fn all").2 == "std.Vec.map 1, half 1"
+    assert calls("const SIZE").2 == "half 1"
+    assert calls("test \"halves\" { ass").2 == "half 1"
+}
+
+test "an operation leads to those that carry it out, and back" {
+    assert calls("fn size").2 == "area 1, half 1"
+    assert calls("trait Area { fn area") == ("area", "size 1", "area 1")
+    assert calls("impl Area for Sq { fn area").1 == "area 1"
+    assert calls("service Log { fn say") == ("say", "talk 1", "say 1")
+    assert calls("layer Quiet: Log { fn say").1 == "say 1"
+}
+
+test "on a call it is the function called, elsewhere the one around" {
+    assert calls("v.map(ha").0 == "half" && calls("if n > ").0 == "grow"
+    let p = only("namespace a\nst‸ruct S {}\n")
+    assert server.call_at(p.ws, p.file, p.at) is .None
+}

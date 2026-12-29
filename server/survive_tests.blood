@@ -115,6 +115,7 @@ test "time grows with the text, not with its nesting" {
 }
 
 test "questions about code nested past all reason" {
+    let asked: u64 = 0
     for source in [nested("[", "]"), nested("(", ")"), nested("{ ", "}"), nested("Vec<", ">"), nested("if x { ", "}"), nested("{ x => ", "}"), nested("\"$${", "}\""), nested("P { a: ", "}"), "x${".a()".repeat(20_000)}"] {
         for place in ["fn f(x: u64) {\n    let y = CODE\n    y\n}\n", "fn f(x: CODE) {}\nstruct Q { a: CODE }\n"] {
             let p = only("namespace a\nstruct P { a: u64 }\n${place.replace("CODE", source)}")
@@ -124,8 +125,11 @@ test "questions about code nested past all reason" {
                 let _ = server.hover(p.ws, p.file, at)
                 let _ = server.signature_help(p.ws, p.file, at)
                 let _ = server.code_actions(p.ws, p.file, at, at, [])
+                asked += 1
             }
             let _ = server.inlay_hints(p.ws, p.file, 0, 2000, server.HintKinds { types: true, arguments: true })
         }
     }
+    // Getting here is what counts.
+    assert asked == 54
 }

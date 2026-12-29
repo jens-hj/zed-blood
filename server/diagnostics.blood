@@ -62,6 +62,11 @@ pub fn Diagnostics.find(mut d: Diagnostics, path: str, text: str, move list: Vec
 pub fn Diagnostics.edited(mut d: Diagnostics, path: str, edit: Edit) {
     if d.sent.contains(path) { d.sent.insert("$path", .None) }
     let Edit { s, e, text } = edit
+    // About another text than we know. The next run finds them again.
+    if d.findings.get_view_str(path) is .Some(old) && !can_replace(old.text, s, e) {
+        let _ = d.findings.remove(path)
+        return
+    }
     let _ = d.findings.modify(path) { mut old =>
         old.text = "${old.text[..s]}$text${old.text[e..]}"
         old.list.retain { f => f.e < s || f.s > e || (f.s == e && s != e) }
@@ -121,6 +126,11 @@ priv fn tidy(node: std.json.DocNode) -> str {
 priv fn all_bytes(text: str, fits: u8 -> bool) -> bool {
     let bytes: [u8] = text
     bytes.all { b => fits(b) }
+}
+
+/// Whether there is such a stretch in a text, of whole characters.
+pub fn can_replace(text: str, s: u64, e: u64) -> bool {
+    s <= e && e <= text.len() && std.text.is_char_boundary(text, s) && std.text.is_char_boundary(text, e)
 }
 
 /// Whether a byte belongs to a word: a letter, a digit or an underscore.

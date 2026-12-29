@@ -11,7 +11,7 @@ pub struct Setup {
     /// Where toolchains are kept, and where the shell looks for programs.
     pub home: str
     pub path: Vec<str>
-    /// A file that says that the user was told about that already.
+    /// Is there once the user was told that the shell does not find the toolchain.
     pub told: str
     /// How many pieces of work to give out at once.
     pub width: u64

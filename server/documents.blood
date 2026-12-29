@@ -94,7 +94,14 @@ priv fn Core.opened(mut core: Core, root: std.json.DocNode) needs { std.sys.Fs }
         path: path.clone(), uri: json_str(root, ["textDocument", "uri"]), version: if version.is_empty() { "0" } else { version }, sent: text.clone(),
         text: text.clone(), opened: core.now,
     }
-    if core.doc_at(path) is .Some(i) { core.docs[i] = doc } else { core.docs.push(doc) }
+    if core.doc_at(path) is .Some(i) {
+        // Opened twice, maybe with another text.
+        core.linter.forget(path)
+        core.diagnostics.drop(path, .Lint)
+        core.docs[i] = doc
+    } else {
+        core.docs.push(doc)
+    }
     core.checkouts.open(path, text)
     core.lint(path, false)
 }
@@ -204,6 +211,7 @@ priv fn Core.check_path(mut core: Core) needs { std.sys.Fs } {
         if !dir.is_empty() && (std.sys.Fs.exists(std.path.join(dir, name)) ?? false) { return }
     }
     if core.setup.told.is_empty() || (std.sys.Fs.exists(core.setup.told) ?? false) { return }
-    std.sys.write_text(core.setup.told, "") catch { std.sys.IoError { .. } => return }
+    // An empty directory, for a new file would keep everyone waiting until it is on the disk.
+    std.sys.Fs.create_dir(core.setup.told) catch { std.sys.IoError { .. } => return }
     core.show(2, "Running, testing and building from Zed needs `blood` on your PATH. Add ${dir_of(blood)} to it.")
 }

@@ -68,3 +68,14 @@ test "only unneeded code fades" {
     let start = "{\"start\":{\"line\":0,\"character\":"
     assert d.out[0].1 == "[{\"range\":${start}0},\"end\":{\"line\":0,\"character\":1}},\"severity\":2,\"code\":\"unused_local\",\"source\":\"blood lint\",\"message\":\"m\\ns\",\"tags\":[1],\"data\":{\"fixable\":false}},{\"range\":${start}1},\"end\":{\"line\":0,\"character\":2}},\"severity\":4,\"code\":\"new\",\"source\":\"blood lint\",\"message\":\"\",\"data\":{\"fixable\":true}}]"
 }
+
+test "an edit of another text than we know drops the findings" {
+    let d = server.Diagnostics.new()
+    d.find("/a", "xé\n", [server.Finding { s: 0, e: 1, exact: true, rule: "r", message: "m", suggestion: "", warning: true, fixable: false }], [])
+    d.edited("/a", server.Edit { s: 0, e: 0, text: "" })
+    d.edited("/a", server.Edit { s: 2, e: 2, text: "y" })
+    d.tell("/a", "[]")
+    assert d.out[d.out.len() - 1].1 == "[]"
+    d.find("/a", "x", [server.Finding { s: 0, e: 1, exact: true, rule: "r", message: "m", suggestion: "", warning: true, fixable: false }], [server.Edit { s: 5, e: 9, text: "" }])
+    assert d.out[d.out.len() - 1].1 == "[]"
+}

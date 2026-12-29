@@ -1,6 +1,9 @@
 /// Requests that change a document: formatting, code actions and `blood lint --fix`.
 namespace server
 
+/// No tab is wider, whatever we are told.
+const MOST_SPACES: u64 = 100
+
 /// The edits that format a document, one for each run of changed lines. Of a range, those that touch it.
 pub fn Core.format_document(mut core: Core, mut r: Request, able: str) -> Option<Outcome> needs { std.sys.Fs } {
     if core.first(mut r, able)? is .Some(json) { return answered(json) }
@@ -12,7 +15,7 @@ pub fn Core.format_document(mut core: Core, mut r: Request, able: str) -> Option
     let tabs = json_raw_at(root, ["options", "insertSpaces"]) == "false"
     let ws = core.checkouts.all[here.program].ws
     let text: view str = ws.files[here.file].text
-    let .Some(next) = format(text, if width == 0 { 4 } else { width }, tabs) else { return answered("null") }
+    let .Some(next) = format(text, if width == 0 { 4 } else { std.num.min(width, MOST_SPACES) }, tabs) else { return answered("null") }
     if next == text { return answered("null") }
     let edits = line_edits(text, next)
     if root.get("range") is .Some(range) && r.method == "textDocument/rangeFormatting" {

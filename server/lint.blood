@@ -266,8 +266,9 @@ pub fn locate(findings: [RawFinding], path: str, root: str, saved: str) -> Vec<F
             }
         }
         if place is .None && f.span is .Some((_, lo, hi)) {
-            let s = without_returns(saved, lo)
-            place = .Some(clip(f, s, text[s..std.num.max(s, without_returns(saved, hi))]))
+            let s = std.text.floor_char_boundary(text, without_returns(saved, lo))
+            let e = std.text.floor_char_boundary(text, without_returns(saved, hi))
+            place = .Some(clip(f, s, text[s..std.num.max(s, e)]))
         }
         if place is .Some((at, exact)) {
             out.push(Finding { s: at.s, e: at.e, exact, rule: f.rule.clone(), message: f.message.clone(), suggestion: f.suggestion.clone(), warning: f.warning, fixable: f.fixable })

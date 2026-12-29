@@ -55,6 +55,11 @@ export function indentAt(text, offset) {
   return /^[ \t]*/.exec(text.slice(start))[0]
 }
 
+/** One level of indentation, as the file writes it. */
+export function indentUnit(text) {
+  return /^([ \t]+)\S/m.exec(text)?.[1].startsWith('\t') ? '\t' : '    '
+}
+
 /** `[start, end, replacement]` per run of changed lines, so cursors and folds elsewhere stay put. */
 export function lineEdits(old, next) {
   const a = old.match(/[^\n]*\n|[^\n]+$/g) ?? []

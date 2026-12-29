@@ -18,6 +18,21 @@ check('closures passed to calls', 'fn f() {\n    v.row("a", Box {\n    w: 1,\n  
 check('match arms that start with a dot', 'fn f() {\n    match s {\n    .Open => 1\n    .Paid(at) => {\n    at\n    }\n    }\n}\n', 'fn f() {\n    match s {\n        .Open => 1\n        .Paid(at) => {\n            at\n        }\n    }\n}\n')
 
 check('a closer left of where its line was', '        g(a,\n  )\n', 'g(a,\n)\n')
+const tabbed = (name, before, after) => test(name, () => {
+  const spaces = format(before)
+  assert.equal(format(before, '    ', true), after)
+  assert.equal(format(after, '    ', true), after)
+  assert.equal(format(after), spaces, 'spaces again')
+  assert.equal(format(spaces, '    ', true), after, 'and back')
+})
+tabbed('indents with tabs', 'fn f() {\n    if a {\n      b()\n }\n}\n', 'fn f() {\n\tif a {\n\t\tb()\n\t}\n}\n')
+tabbed('aligns with spaces after the tabs', 'fn f() {\n    let x = g(a,\n              b)\n}\n', 'fn f() {\n\tlet x = g(a,\n\t\t\t  b)\n}\n')
+tabbed('keeps text inside strings, with tabs', 'fn f() {\n  let a = """\n    x\n\ty\n    """\n}\n', 'fn f() {\n\tlet a = """\n    x\n\ty\n    """\n}\n')
+tabbed('joins tabs and spaces in one file', 'fn f() {\n\tif a {\n        b()\n\t    c()\n  \t}\n}\n', 'fn f() {\n\tif a {\n\t\tb()\n\t\tc()\n\t}\n}\n')
+test('a tab is as wide as the editor shows it', () => {
+  assert.equal(format('fn f() {\n  let x = g(a,\n            b)\n}\n', '  ', true), 'fn f() {\n\tlet x = g(a,\n\t\t\t\t\t\tb)\n}\n')
+})
+
 test('refuses unbalanced code', () => assert.equal(format('fn f( {\n'), null))
 test('an empty file stays empty', () => assert.equal(format(''), ''))
 

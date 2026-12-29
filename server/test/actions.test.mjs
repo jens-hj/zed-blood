@@ -31,6 +31,16 @@ check('parenthesizes before converting', 'namespace a\nfn f(x: u64) -> u32 { x +
   'namespace a\nfn f(x: u64) -> u32 { (x + 1).to_u32() }')
 check('drops `mut` after `let`', 'namespace a\nfn f() { let mut x = 1 }', 'old_syntax', '`let mut` was removed; write `let` instead', 'mut', 'namespace a\nfn f() { let x = 1 }')
 
+test('new lines are indented the way the file is', () => {
+  const tabs = text => text.replace(/^( {4})+/gm, m => '\t'.repeat(m.length / 4))
+  const match = `${SHOP}\nfn f(s: Status) {\n    match s {}\n}\n`
+  const arms = fix(tabs(match), 'non_exhaustive_match', 'no arm matches `Open`, `Paid`; add an arm', 'match s {')
+  assert.match(arms, /\n\tmatch s \{\n\t\t\.Open => \{\}\n[^]*\n\t\}\n/)
+  const { ws, file, offset } = project('namespace a\ntrait T {\n\tfn one(x: Self) -> u64;\n}\nstruct S {}\nimpl T fo‸r S {}\n')
+  const a = codeActions(ws, file, offset, offset, []).find(a => a.title.includes('missing function'))
+  assert.equal(applyEdits(file.text, a.edits).split('impl')[1], ' T for S {\n\tfn one(x: Self) -> u64 {\n\t}\n}\n')
+})
+
 test('offers to annotate a let', () => {
   const { ws, file, offset } = project('namespace a\nfn f(v: Vec<u64>) {\n    let co‸unt = v.len()\n}')
   const a = codeActions(ws, file, offset, offset, []).find(a => a.title.startsWith('Annotate'))

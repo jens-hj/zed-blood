@@ -11,7 +11,7 @@
 - **Navigation**: definition, type definition, implementations, references, symbols, outline, and hover for locals and fields too.
 - **Rename** across the workspace. It refuses when it finds a use it cannot place, or when the new name already means something there, and says where.
 - **Inlay hints** for types and argument names, and signature help.
-- **Formatting**: indentation, trailing space and blank lines. What is inside a line stays as you wrote it.
+- **Formatting**: indentation, trailing space and blank lines. What is inside a line stays as you wrote it. With `"hard_tabs": true` it indents with tabs.
 - **Run buttons** next to `main`, tests, props and benchmarks. Each runs exactly the item beside it, by its full name. Without a namespace, or with a `$`, a backtick or an escape in a test's title, the whole file runs instead. The other `blood` commands are tasks.
 - **Debugging**: set a breakpoint and choose `debug: blood run …` next to `main`. A `blood run` task of your own can be debugged too, with its arguments. While it is stopped, the values of numbers and booleans stand in the code; other types, parameters and variables of a `for` loop may show none.
 - **Snippets**, bracket matching, text objects and folding.

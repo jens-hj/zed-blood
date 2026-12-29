@@ -68,6 +68,8 @@ test('formats only the lines asked for', async () => {
   assert.deepEqual((await line(3)).map(e => e.newText), ['    b()\n'])
   assert.deepEqual((await line(3, 4)).map(e => e.newText), ['    b()\n', '    c()\n'])
   assert.deepEqual(await line(0), [])
+  const tabs = await s.ask('textDocument/formatting', 0, 0, { options: { tabSize: 8, insertSpaces: false } })
+  assert.deepEqual(tabs.map(e => e.newText), ['\ta()\n', '\tb()\n', '\tc()\n'])
 })
 
 test('restarts a crashed native server and hands it the open files', async () => {

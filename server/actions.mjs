@@ -5,7 +5,7 @@ import { known, parseType, show } from './syntax.mjs'
 import { enclosing, literalAt, Point, visible, wanted } from './resolve.mjs'
 import { missingOps, spelled } from './complete.mjs'
 import { typeText } from './render.mjs'
-import { indentAt } from './text.mjs'
+import { indentAt, indentUnit } from './text.mjs'
 
 /**
  * @typedef {{title: string, edits?: [number, number, string][], diagnostic?: any, preferred?: boolean, kind?: string, lintFix?: boolean}} Action
@@ -304,7 +304,7 @@ function append(text, ts, b, close, items, long = false) {
   const last = ts[close - 1]
   if (!lines) return [last.e, empty ? ts[close].s : last.e, `${empty ? ' ' : last.t === ',' ? ' ' : ', '}${items.join(', ')}${empty ? ' ' : ''}`]
   const outer = indentAt(text, ts[b].s)
-  const inner = !empty && ts[b + 1].nl ? indentAt(text, ts[b + 1].s) : outer + '    '
+  const inner = !empty && ts[b + 1].nl ? indentAt(text, ts[b + 1].s) : outer + indentUnit(text)
   const comma = !empty && last.t !== ',' && ts.slice(b, close).some((t, i, a) => t.t === ',' && a[i + 1]?.nl)
   const body = items.map(x => `\n${inner}${x}${comma ? ',' : ''}`).join('')
   return empty ? [last.e, ts[close].s, `${body}\n${outer}`] : [last.e, last.e, `${comma ? ',' : ''}${body}`]
@@ -398,10 +398,11 @@ function assists(ws, file, s, e, add) {
     let b = ts.findIndex(t => t.s >= block.ne && t.t === '{')
     if (ops.length && b >= 0 && ts[b].s < block.e) {
       const close = skip(ts, b) - 1
-      const pad = indentAt(file.text, block.s) + '    '
+      const outer = indentAt(file.text, block.s)
+      const pad = outer + indentUnit(file.text)
       const text = ops.map(({ op }) => `\n${pad}${op.sig.replace(/^pub /, '').replace(`fn ${op.name}`, `fn ${op.short}`)} {\n${pad}}`).join('\n')
       const prev = ts[close - 1]
-      add(`Add ${ops.length} missing function${ops.length > 1 ? 's' : ''}`, [[prev.e, close === b + 1 ? ts[close].s : prev.e, text + (close === b + 1 ? '\n' + pad.slice(4) : '')]], extra)
+      add(`Add ${ops.length} missing function${ops.length > 1 ? 's' : ''}`, [[prev.e, close === b + 1 ? ts[close].s : prev.e, text + (close === b + 1 ? '\n' + outer : '')]], extra)
     }
   }
 }

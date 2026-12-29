@@ -651,8 +651,8 @@ async function formatted(params, keep) {
   const here = spot(params)
   if (!here || !settings.format) return null
   const { text } = here.file
-  const unit = params.options?.insertSpaces === false ? 4 : (params.options?.tabSize ?? 4)
-  const next = format(text, ' '.repeat(unit))
+  const { insertSpaces, tabSize } = params.options ?? {}
+  const next = format(text, ' '.repeat(tabSize || 4), insertSpaces === false)
   if (next === null || next === text) return null
   const table = lines(here.file)
   return lineEdits(text, next).map(([s, e, newText]) => ({ range: table.range(s, e), newText })).filter(e => keep(e.range))

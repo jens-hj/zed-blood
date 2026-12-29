@@ -6,8 +6,12 @@ import { continues } from './infer.mjs'
 const CLOSE = { ')': '(', ']': '[', '}': '{' }
 const CLAUSE = new Set(['needs', 'fails', 'requires', 'ensures', 'where', 'else', 'catch', 'from'])
 
-/** The formatted text, or null when brackets do not balance. */
-export function format(text, unit = '    ') {
+/**
+ * The formatted text, or null when brackets do not balance.
+ * @param {string} unit one level of indentation, in spaces
+ * @param {boolean} tabs whether to write each full level as a tab; what is aligned with something keeps its last spaces
+ */
+export function format(text, unit = '    ', tabs = false) {
   const all = lex(text)
   const lines = text.split('\n')
   const starts = [0]
@@ -114,6 +118,8 @@ export function format(text, unit = '    ') {
     return last(i) || (all[i].t === '{' && !!arrowAfter(i, l) && last(arrows[i + 1]))
   }
 
+  const margin = n => (tabs ? '\t'.repeat(n / unit.length) + ' '.repeat(n % unit.length) : ' '.repeat(n))
+
   const out = []
   let blank = 0
   for (let l = 0; l < lines.length; l++) {
@@ -131,7 +137,7 @@ export function format(text, unit = '    ') {
       continue
     }
     blank = 0
-    out.push(' '.repeat(next[l]) + body)
+    out.push(margin(next[l]) + body)
   }
   while (out.length && !out.at(-1)) out.pop()
   const result = out.join('\n') + (out.length ? '\n' : '')

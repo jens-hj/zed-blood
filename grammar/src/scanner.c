@@ -68,6 +68,8 @@
 ///   `parse/control.blood`).
 /// - `BLOCK_STRING_CONTENT`: plain fragment of `"""..."""`, stopping at `"""`,
 ///   `\`, or `$`. One or two quotes, and a `\` at a line end, are content.
+/// - `INTERPOLATION_START`: the `$` of `$name` in a string. External because only
+///   what follows tells it from a literal `$`.
 /// - `ERROR_SENTINEL`: never emitted; lets the scanner back out cleanly during
 ///   Tree-sitter error recovery when all `valid_symbols` are enabled.
 
@@ -87,6 +89,7 @@ enum TokenType {
   NO_DETACHED_DOT,
   NO_MEMBER_DOT,
   BLOCK_STRING_CONTENT,
+  INTERPOLATION_START,
   ERROR_SENTINEL,
 };
 
@@ -623,6 +626,13 @@ bool tree_sitter_blood_external_scanner_scan(void *payload, TSLexer *lexer,
                                              const bool *valid_symbols) {
   (void)payload;
   if (valid_symbols[ERROR_SENTINEL]) return false;
+
+  if (valid_symbols[INTERPOLATION_START] && lexer->lookahead == '$') {
+    lexer->advance(lexer, false);
+    lexer->mark_end(lexer);
+    lexer->result_symbol = INTERPOLATION_START;
+    return is_ident_start(lexer->lookahead);
+  }
 
   if (valid_symbols[BLOCK_STRING_CONTENT]) {
     lexer->result_symbol = BLOCK_STRING_CONTENT;

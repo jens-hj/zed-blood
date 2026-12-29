@@ -8256,20 +8256,30 @@
       }
     },
     "interpolation_name": {
-      "type": "TOKEN",
-      "content": {
-        "type": "SEQ",
-        "members": [
-          {
-            "type": "STRING",
-            "value": "$"
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_interpolation_start"
           },
-          {
-            "type": "PATTERN",
-            "value": "[A-Za-z_][A-Za-z0-9_]*"
-          }
-        ]
-      }
+          "named": false,
+          "value": "$"
+        },
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "IMMEDIATE_TOKEN",
+            "content": {
+              "type": "PATTERN",
+              "value": "[A-Za-z_][A-Za-z0-9_]*"
+            }
+          },
+          "named": true,
+          "value": "identifier"
+        }
+      ]
     },
     "interpolation_expression": {
       "type": "SEQ",
@@ -8576,6 +8586,10 @@
     {
       "type": "SYMBOL",
       "name": "_block_string_content"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "_interpolation_start"
     },
     {
       "type": "SYMBOL",

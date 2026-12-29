@@ -91,6 +91,7 @@ module.exports = grammar({
     $._no_detached_dot,
     $._no_member_dot,
     $._block_string_content,
+    $._interpolation_start,
     $._error_sentinel,
   ],
 
@@ -1338,7 +1339,11 @@ module.exports = grammar({
 
     string_dollar_raw: _ => token(prec(-1, /\$/)),
 
-    interpolation_name: _ => token(seq('$', /[A-Za-z_][A-Za-z0-9_]*/)),
+    // The name is a node of its own, so that the language of a tagged string can be shown it.
+    interpolation_name: $ => seq(
+      alias($._interpolation_start, '$'),
+      alias(token.immediate(/[A-Za-z_][A-Za-z0-9_]*/), $.identifier),
+    ),
 
     interpolation_expression: $ => seq('${', $._expr, '}'),
 

@@ -7782,6 +7782,21 @@
     }
   },
   {
+    "type": "interpolation_name",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "identifier",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "layer_item",
     "named": true,
     "fields": {
@@ -14391,10 +14406,6 @@
   {
     "type": "in",
     "named": false
-  },
-  {
-    "type": "interpolation_name",
-    "named": true
   },
   {
     "type": "is",

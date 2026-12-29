@@ -3,7 +3,7 @@
 
 (namespace_item
   "namespace" @context
-  [(identifier) (raw_identifier) "."]+ @name) @item
+  name: (namespace_path) @name) @item
 
 (fn_item
   (visibility)? @context

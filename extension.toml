@@ -9,7 +9,7 @@ snippets = ["./snippets/blood.json"]
 
 [grammars.blood]
 repository = "https://github.com/jens-hj/zed-blood"
-rev = "2e9568a40b6c5f17c38a5f1a137c53d255e66d15"
+rev = "b328f3f3975b2e6f95e737328501314d5d0d856a"
 path = "grammar"
 
 [language_servers.blood]

@@ -461,6 +461,11 @@ pub fn Workspace.with_short(ws: Workspace, short: str) -> [DeclId] {
     if ws.by_short.get_view_str(short) is .Some(list) { list[..] } else { ws.failures[..0] }
 }
 
+/// Every last name with the declarations that have it.
+pub fn Workspace.for_each_short(ws: Workspace, visit: (str, [DeclId]) -> ()) {
+    ws.by_short.for_each { short, ids => visit(short, ids) }
+}
+
 /// The names right below a namespace or type, "" for the top. Some are mere namespaces.
 pub fn Workspace.below(ws: Workspace, name: str) -> [str] {
     if ws.children.get_view_str(name) is .Some(kids) { kids.items_view() } else { ws.children.keys_view()[..0] }
@@ -673,7 +678,13 @@ priv fn Workspace.add_slice(ws: Workspace, mut out: Methods, item: Option<Type>,
 
 // The prelude
 
-/// The full name of a `std` item marked `@prelude`, which resolves bare.
+/// The `std` items marked `@prelude`, which resolve bare.
+pub const PRELUDE: [str; 24] = [
+    "Box", "Clone", "Copy", "Default", "Discard", "Eq", "Gen", "Hash", "Malformed", "Map", "NotFound", "Option", "Ord", "Ordering", "Portable", "Result",
+    "Set", "Shareable", "Show", "Storable", "Vec", "Atomic", "Mutex", "Shared",
+]
+
+/// The full name of one of them.
 pub fn prelude_name(short: str) -> Option<str> {
     match short {
         "Box" | "Clone" | "Copy" | "Default" | "Discard" | "Eq" | "Gen" | "Hash" | "Malformed" | "Map" | "NotFound" | "Option" |

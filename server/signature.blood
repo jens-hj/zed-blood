@@ -1,0 +1,58 @@
+/// The call around the cursor.
+namespace server
+
+/// What the call around an offset takes, and which argument the cursor is on.
+pub fn signature_help(ws: Workspace, file: u64, at: u64) -> Option<Signature> {
+    let .Some(whole) = ws.open_code(file) else { return .None }
+    let spot = whole.spot(at)
+    let c = spot.code(whole)
+    let cx = whole.context(at)
+    let i = spot.i
+    if i < c.ts.len() && c.ts[i].s < at && !(c.ts[i].kind is .Mark) && !spot.in_string { i += 1 }
+    let inner = i
+    for _ in 0..6 {
+        let .Some(b) = enclosing(c.ts, inner) else { return .None }
+        if c.word(b) is .OpenBrace { return .None }
+        if c.call_at(b, mut cx) is .Some(call) { return .Some(c.signature_of(call, b, i)) }
+        inner = b
+    }
+    .None
+}
+
+priv fn Code.signature_of(c: Code, call: CallSite, b: u64, i: u64) -> Signature {
+    let active = arg_index(c.ts, b, i)
+    // `name: value` picks its own parameter.
+    let s = i
+    while s > b + 1 && !(c.word(s - 1) is .Comma | .OpenParen) { s -= 1 }
+    if c.is_name(s) && c.word(s + 1) is .Colon {
+        let name = c.str(s).to_owned()
+        active = call.params.find_index({ p => p.name == name }) ?? active
+    }
+    let label = "${c.str(b - 1)}("
+    if call.callee.decl is .Some(id) {
+        let d = c.ws.decl(id)
+        label = if call.callee.variant is .Some(v) { "${d.full}.${d.variants[v].name}(" } else { "${d.full}(" }
+    }
+    let params: Vec<Span> = []
+    for p in call.params {
+        if params.len() > 0 { label.push(", ") }
+        let from = label.len()
+        label.push(param_text(p))
+        params.push(Span { s: from, e: label.len() })
+    }
+    label.push(")")
+    let ret = if call.callee.ty.is_function() { call.callee.ty.result().to_owned() } else { Type.unknown() }
+    let doc = ""
+    if call.callee.decl is .Some(id) {
+        let d = c.ws.decl(id)
+        if call.callee.variant is .None { ret = d.ret.clone() }
+        doc = d.doc.clone()
+    }
+    if !ret.is_unknown() && !ret.is_unit() { label.push(" -> ${type_text(ret)}") }
+    if call.callee.decl is .Some(id) {
+        let d = c.ws.decl(id)
+        if d.needs is .Some(row) && row.names.len() > 0 { label.push(" needs { ${std.text.join(row.names, ", ")} }") }
+        if d.fails is .Some(row) && row.names.len() > 0 { label.push(" fails { ${std.text.join(row.names, ", ")} }") }
+    }
+    Signature { label, params, doc, active }
+}

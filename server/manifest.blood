@@ -1,0 +1,91 @@
+/// What can be typed in `package.blood` and `workspace.blood`.
+namespace server
+
+const CAPS: [str; 10] = ["Fs", "Net", "Process", "Env", "Stdio", "Tty", "Clock", "Random", "Db", "Scheduler"]
+
+/// The fields of each part of a manifest, with a value to begin with.
+const MANIFEST_FIELDS: [(str, str, str); 35] = [
+    ("Package", "name", r#""$1""#),
+    ("Package", "entry", r#""${1:app.main}""#),
+    ("Package", "deps", r"[$1]"),
+    ("Package", "test_deps", r"[$1]"),
+    ("Package", "grants", r"[$1]"),
+    ("Package", "caps", r"[$1]"),
+    ("Package", "test_caps", r"[$1]"),
+    ("Package", "ffi", "true"),
+    ("Package", "trust", r"[$1]"),
+    ("Package", "version", r#""${1:0.1.0}""#),
+    ("Package", "src", r#"["$1"]"#),
+    ("Package", "batches", r"[$1]"),
+    ("Package", "unloaded", r"[$1]"),
+    ("Package", "toolchain", r#""$1""#),
+    ("Workspace", "members", r#"["$1"]"#),
+    ("Workspace", "grants", r"[$1]"),
+    ("Workspace", "toolchain", r#""$1""#),
+    ("Workspace", "default", r#""$1""#),
+    ("Dep", "name", r#""$1""#),
+    ("Dep", "source", r#".Path { path: "$1" }"#),
+    ("Dep", "caps", r"[$1]"),
+    ("Dep", "allow_ffi", "true"),
+    ("Dep", "allow_callbacks", r#"["$1"]"#),
+    ("Grant", "via", r#""$1""#),
+    ("Grant", "caps", r"[$1]"),
+    ("Batch", "name", r#""$1""#),
+    ("Batch", "marks", r"[$1]"),
+    ("Batch", "include", r#"["$1"]"#),
+    ("Batch", "exclude", r#"["$1"]"#),
+    ("Git", "url", r#""$1""#),
+    ("Git", "tag", r#""$1""#),
+    ("Git", "branch", r#""$1""#),
+    ("Git", "rev", r#""$1""#),
+    ("Git", "path", r#""$1""#),
+    ("Path", "path", r#""$1""#),
+]
+
+/// What stands in one of a manifest's lists.
+priv fn manifest_item(field: str) -> str {
+    match field {
+        "deps" | "test_deps" => "Dep"
+        "grants" => "Grant"
+        "batches" => "Batch"
+        _ => ""
+    }
+}
+
+pub fn Code.offer_manifest(c: Code, i: u64, mut list: Offers) {
+    let bracket = enclosing(c.ts, i)
+    let before = c.back(i, 1)
+    if bracket is .Some(b) && c.word(b) is .OpenBracket {
+        let field: view str = if b >= 2 { c.str(b - 2) } else { "" }
+        if field.ends_with("caps") {
+            let dot: str = if before is .Dot { "" } else { "." }
+            for name in CAPS { list.add(Item { label: "$dot$name", kind: ITEM_VARIANT, sort: "5", filter: .Some("$name"), insert: "$dot$name" }) }
+            return
+        }
+        if before is .OpenBracket | .Comma {
+            let item = manifest_item(field)
+            let first: str = if item == "Grant" { "via" } else { "name" }
+            if !item.is_empty() { list.add(Item { label: item.clone(), kind: ITEM_STRUCT, sort: "5", insert: "$item { $first: \"$$1\"$$2 }" }) }
+            return
+        }
+    }
+    let source = before is .Colon && i >= 2 && c.str(i - 2) == "source"
+    if source || (before is .Dot && c.back(i, 2) is .Colon) {
+        let dot: str = if source { "." } else { "" }
+        list.add(Item { label: "${dot}Blood", kind: ITEM_VARIANT, sort: "5", detail: "A package shipped with the toolchain", insert: "${dot}Blood" })
+        list.add(Item { label: "${dot}Path", kind: ITEM_VARIANT, sort: "5", insert: "${dot}Path { path: \"$$1\" }" })
+        list.add(Item { label: "${dot}Git", kind: ITEM_VARIANT, sort: "5", insert: "${dot}Git { url: \"$$1\", tag: \"$$2\" }" })
+        return
+    }
+    if before is .Colon { return }
+    let .Some(b) = bracket else {
+        list.add(Item { label: "Package", kind: ITEM_STRUCT, sort: "5", insert: "Package {\n    name: \"$$1\"\n}" })
+        list.add(Item { label: "Workspace", kind: ITEM_STRUCT, sort: "5", insert: "Workspace {\n    members: [\"$$1\"]\n}" })
+        return
+    }
+    if !(c.word(b) is .OpenBrace) || b == 0 { return }
+    let used = c.names_in(b, i)
+    for (part, name, value) in MANIFEST_FIELDS {
+        if part == c.str(b - 1) && !used.contains(name) { list.add(Item { label: "$name", kind: ITEM_FIELD, sort: "5", insert: if list.after == ':' { "$name" } else { "$name: $value" } }) }
+    }
+}

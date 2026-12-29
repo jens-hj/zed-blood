@@ -423,6 +423,72 @@ priv fn hints(list: [str], skill: str, step: u64) needs { std.sys.Fs, std.sys.St
     std.sys.Stdio.eprintln("hints ${(std.sys.Clock.now() - started) / 1_000_000} ms, slowest file ${slowest / 1000} us")
 }
 
+/// What is offered at every `step`th token, in the text as it is and in half-typed versions of it.
+priv fn completes(list: [str], skill: str, step: u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let ws = load(list, skill)
+    let started = std.sys.Clock.now()
+    let out = std.bytes.Bytes.new()
+    let nth: u64 = 0
+    let slowest: u64 = 0
+    for slot in 0..ws.files.len() {
+        if ws.files[slot].library { continue }
+        ws.prepare(slot)
+        let path = ws.files[slot].path.clone()
+        let text = ws.files[slot].text.clone()
+        let tokens = ws.files[slot].content.code.clone()
+        let whole = tokens.len()
+        let holes = [t for t in ws.files[slot].content.holes if t.kind is .Name]
+        holes.sort_by { a, b => a.s.cmp(b.s) }
+        tokens.append_move(holes)
+        out.push_str("=$path\n")
+        for k in 0..tokens.len() {
+            let t = tokens[k]
+            nth += 1
+            if nth % step != 0 { continue }
+            let n: u64 = if k < whole { nth / step } else { nth / step % 2 + 4 }
+            let at = t.e
+            let edited = ""
+            if n % 4 == 1 && t.e > t.s + 2 { at = t.s + 2 }
+            if n % 4 == 2 {
+                let end = std.text.find_byte_in(text, t.e, text.len(), '\n')
+                edited = "${text[..t.e]}${text[end..]}"
+            }
+            if n % 4 == 3 {
+                at = t.s
+                edited = "${text[..t.s]}${text[t.e..]}"
+            }
+            if !edited.is_empty() {
+                ws.set(path, edited.clone(), true, .None)
+                ws.settle()
+            }
+            let from = std.sys.Clock.now()
+            let c = server.complete(ws, slot, at, n % 3 != 0)
+            slowest = std.num.max(slowest, std.sys.Clock.now() - from)
+            out.push_str("@$at ${n % 4} ${c.incomplete} ${c.s} ${c.e} ${c.items.len()}\n")
+            if c.items.len() < 1500 {
+                let lines = ["${x.sort}|${x.label}|${x.kind}|${x.filter ?? ""}|${x.detail}|${x.description}|${x.snippet}|${x.full}|${std.json.encode(x.insert)}|${std.json.encode(x.doc)}\n" for x in c.items]
+                lines.sort()
+                for l in lines { out.push_str(l) }
+            }
+            if server.signature_help(ws, slot, at) is .Some(s) {
+                out.push_str("sig ${std.json.encode(s.label)} ${s.active} ${std.json.encode(s.doc)}")
+                for p in s.params { out.push_str(" ${p.s}-${p.e}") }
+                out.push_str("\n")
+            }
+            if !edited.is_empty() {
+                ws.set(path, text.clone(), true, .None)
+                ws.settle()
+            }
+            if out.len() > 1_000_000 {
+                std.sys.Stdio.write_out(out)?
+                out.clear()
+            }
+        }
+    }
+    std.sys.Stdio.write_out(out)?
+    std.sys.Stdio.eprintln("completes ${(std.sys.Clock.now() - started) / 1_000_000} ms, slowest ${slowest / 1000} us")
+}
+
 /// Reads files as one program, with the library it needs.
 priv fn load(list: [str], skill: str) -> server.Workspace needs { std.sys.Fs } {
     let ws = server.Workspace.new()
@@ -444,6 +510,7 @@ pub fn main() fails { std.sys.IoError } {
         if args[0] == "uses" { return uses(list.lines(), args[2], std.num.parse_u64(args[3]) ?? 1)? }
         if args[0] == "renames" { return renames(list.lines(), args[2], std.num.parse_u64(args[3]) ?? 1)? }
         if args[0] == "hints" { return hints(list.lines(), args[2], std.num.parse_u64(args[3]) ?? 1)? }
+        if args[0] == "completes" { return completes(list.lines(), args[2], std.num.parse_u64(args[3]) ?? 1)? }
         if args[0] == "scopes" { return scopes(list.lines(), args[2])? }
         if args[0] == "index" { return index(list.lines(), args[2])? }
         let out = std.bytes.Bytes.new()

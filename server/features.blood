@@ -1,16 +1,6 @@
 /// What the message loop asks. Not yet written: each of these moves to a file of its own.
 namespace server
 
-pub fn complete(ws: Workspace, file: u64, at: u64, snippets: bool) -> Completion {
-    let _ = (ws.changes, file, at, snippets)
-    Completion {}
-}
-
-pub fn signature_help(ws: Workspace, file: u64, at: u64) -> Option<Signature> {
-    let _ = (ws.changes, file, at)
-    .None
-}
-
 pub fn code_actions(ws: Workspace, file: u64, s: u64, e: u64, problems: [Problem]) -> Vec<Action> {
     let _ = (ws.changes, file, s, e, problems.len())
     []

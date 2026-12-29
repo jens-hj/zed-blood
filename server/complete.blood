@@ -1,0 +1,465 @@
+/// What can be typed at a cursor.
+namespace server
+
+const PRIMITIVES: [str; 13] = ["bool", "str", "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f32", "f64", "buf"]
+const ITEM_WORDS: [str; 17] = [
+    "fn", "pub", "priv", "struct", "enum", "const", "type", "trait", "impl", "service", "layer", "bundle", "test", "prop", "namespace", "linear", "extern",
+]
+const STATEMENT_WORDS: [str; 21] = [
+    "let", "if", "match", "for", "while", "loop", "return", "break", "continue", "fail", "try", "provide", "defer", "errdefer", "assert", "move", "mut",
+    "true", "false", "scope", "fork",
+]
+const DERIVES: [str; 20] = [
+    "Copy", "Eq", "Ord", "Hash", "Show", "Default", "std.Json", "std.JsonSchema", "std.Draw", "std.SoA", "std.BitFlags", "cli.Command", "cli.Value",
+    "http.Api", "sql.Table", "sql.Row", "sql.Patch", "bind.Pack", "config.Config", "abi.C",
+]
+/// Name, what to insert, and what it is for.
+const ATTRIBUTES: [(str, str, str); 14] = [
+    ("derive", r"derive($1)", "Write trait implementations for this type"),
+    ("inline", "inline", "Hint that calls should be inlined; `@inline(always)` and `@inline(never)` insist"),
+    ("cold", "cold", "Rarely taken: keep it out of the hot path"),
+    ("overflow", r"overflow(${1:wrap})", "Integer overflow in this body wraps or traps"),
+    ("budget", r"budget(max_heap_allocs: ${1:0})", "Trap when a run exceeds `max_heap_allocs`, `max_steps` or `max_buffer_copies`"),
+    ("timeout", r"timeout(ms: ${1:1000})", "Fail the test when it runs longer"),
+    ("skip", r#"skip("$1")"#, "Leave this test out, with the reason"),
+    ("trials", r"trials(${1:1000})", "How many cases a `prop` tries"),
+    ("seed", r"seed(${1:1})", "Fix the random seed of a `prop`"),
+    ("target", r#"target(os: "${1:linux}")"#, "Only on this target"),
+    ("repr", r"repr(${1:C})", "Memory layout: `C`, `transparent` or an integer type"),
+    ("align", r"align(${1:64})", "Minimum alignment in bytes"),
+    ("export", r#"export("$1")"#, "Export under a C symbol"),
+    ("std", "std", ""),
+]
+
+/// The cursor of a completion.
+@derive(Copy)
+priv struct Cursor {
+    /// The word being typed, or where the next one goes.
+    i: u64
+    at: u64
+    typing: bool
+}
+
+pub fn complete(ws: Workspace, file: u64, at: u64, snippets: bool) -> Completion {
+    let .Some(whole) = ws.open_code(file) else { return Completion {} }
+    let spot = whole.spot(at)
+    if spot.in_string || in_comment(whole.tokens, at) { return Completion {} }
+    let c = spot.code(whole)
+    let named = c.name_at(spot.i, at)
+    let next = if spot.i < c.ts.len() && c.ts[spot.i].s < at { spot.i + 1 } else { spot.i }
+    let cur = Cursor { i: named ?? next, at, typing: named is .Some(_) }
+    let i = cur.i
+    if !cur.typing && i > 0 && c.ts[i - 1].kind is .Number && c.ts[i - 1].e == at { return Completion {} }
+    let s = if cur.typing { c.ts[i].s } else { at }
+    let e = if cur.typing { c.ts[i].e } else { at }
+    let list = Offers { word: c.text[s..at].clone(), snippets }
+    let next_at = e
+    while next_at < c.text.len() && is_space(c.text.byte(next_at)) { next_at += 1 }
+    if next_at < c.text.len() { list.after = c.text.byte(next_at) }
+    list.arrow = c.text[next_at..].starts_with("=>")
+    if ws.files[file].manifest is .Some(_) {
+        c.offer_manifest(i, mut list)
+    } else {
+        let cx = whole.context(at)
+        c.offer(cur, mut cx, mut list)
+    }
+    list.finish(s, e)
+}
+
+priv fn is_space(b: u8) -> bool { b == ' ' || b == '\n' || b == '\t' || b == '\r' }
+
+priv fn in_comment(tokens: [Token], at: u64) -> bool {
+    let i = std.slice.partition_point(tokens) { t => t.e < at }
+    i < tokens.len() && tokens[i].kind is .Comment | .Doc && tokens[i].s < at
+}
+
+/// Whether nothing but space stands before an offset in its line.
+priv fn is_line_start(text: str, at: u64) -> bool { text[line_start(text, at)..at].trim().is_empty() }
+
+priv fn Code.offer(c: Code, cur: Cursor, mut cx: Context, mut list: Offers) {
+    let ws = c.ws
+    let i = cur.i
+    // `$name` in a string is one name, whatever stands in the holes before it.
+    if cur.typing && c.ts[i].hole {
+        list.hole = true
+        return c.offer_values(cx, Type.unknown(), mut list)
+    }
+    let before = c.back(i, 1)
+    match before {
+        .At => {
+            for (name, insert, doc) in ATTRIBUTES { list.add(Item { label: "$name", kind: ITEM_ATTRIBUTE, sort: "5", detail: "$doc", insert: "$insert" }) }
+            return
+        }
+        .Dot => return if c.follows_value(cur) { c.offer_members(c.chain_start(i - 1), cur, mut cx, mut list) } else { c.offer_implicit(i - 1, mut cx, mut list) }
+        .Fn => return c.offer_owners(cx, mut list)
+        .Namespace => return offer_namespaces(ws, mut list)
+        .Let | .Struct | .Enum | .Trait | .Service | .Const | .Type | .Bundle => return
+        _ => {}
+    }
+    let bracket = enclosing(c.ts, i)
+    if bracket is .Some(b) && b > 0 {
+        let head = c.word(b - 1)
+        if c.word(b) is .OpenParen && head is .Derive && c.back(b, 2) is .At {
+            for name in DERIVES { list.add(Item { label: "$name", kind: ITEM_TRAIT, sort: "5", insert: "$name" }) }
+            return
+        }
+        if c.word(b) is .OpenBrace && head is .Needs | .Fails | .Provide { return offer_clause(ws, head, cx, mut list) }
+    }
+    if c.wants_type(i, cx) { return c.offer_types(cx, mut list) }
+    if !c.hole && c.is_outside(cur.at, cx) {
+        for word in ITEM_WORDS { list.add_word(word, "5") }
+        if cx.decl is .Some(id) && ws.decl(id).kind is .Impl | .Layer { offer_missing(ws, id, mut list) }
+        return
+    }
+    let first = if cur.typing { c.is_first(i) } else { is_line_start(c.text, cur.at) }
+    if bracket is .Some(b) {
+        if (before is .OpenBrace | .Comma || first) && c.literal_at(b, mut cx) is .Some(lit) { return c.offer_fields(lit, b, i, cx, mut list) }
+        if before is .OpenParen | .Comma && c.call_at(b, mut cx) is .Some(call) {
+            for p in call.params[std.num.min(arg_index(c.ts, b, i), call.params.len())..] {
+                if !p.name.is_empty() {
+                    list.add(Item { label: "${p.name}:", kind: ITEM_FIELD, sort: "7", detail: type_text(p.ty), insert: "${p.name}: ", filter: .Some(p.name.clone()) })
+                }
+            }
+        }
+    }
+    let want = c.expected(i, mut cx)
+    let subject = Type.unknown()
+    if bracket is .Some(b) && c.word(b) is .OpenBrace && (before is .OpenBrace || !cur.typing || first) { subject = c.subject_of(b, mut cx) }
+    let arm = !subject.is_unknown()
+    if (arm || c.is_mark(i)) && ws.type_decl(if arm { subject } else { want }, cx.site()) is .Some(id) && ws.decl(id).kind is .Enum {
+        list.add_variants(ws, id, VariantOffer { sort: "0", dot: true, pattern: arm })
+    }
+    c.offer_values(cx, want, mut list)
+}
+
+/// Whether punctuation stands before token `i`.
+priv fn Code.is_mark(c: Code, i: u64) -> bool { i > 0 && i <= c.ts.len() && c.ts[i - 1].kind is .Mark }
+
+/// Whether the dot before the cursor follows a value or a path, rather than starting a `.Variant`.
+priv fn Code.follows_value(c: Code, cur: Cursor) -> bool {
+    if cur.i < 2 { return false }
+    let dot = c.ts[cur.i - 1]
+    let t = c.ts[cur.i - 2]
+    let value = if t.kind is .Mark { t.word.closes() || t.word is .Question | .Greater } else { !t.word.is_keyword() || t.word is .SelfValue | .SelfType }
+    value && (t.e == dot.s || (dot.breaks > 0 && !(cur.typing && starts_upper(c.str(cur.i)))))
+}
+
+/// Whether an offset is outside of all bodies, or in a block that holds functions.
+priv fn Code.is_outside(c: Code, at: u64, cx: Context) -> bool {
+    let .Some(id) = cx.decl else { return true }
+    let d = c.ws.decl(id)
+    if d.kind is .Impl | .Layer | .Service | .Trait { return true }
+    if d.body is .Some(body) { at > c.whole[body.e - 1].e } else { at > d.span.e }
+}
+
+/// Whether a type is to be written at token `i`.
+priv fn Code.wants_type(c: Code, i: u64, cx: Context) -> bool {
+    if i == 0 { return false }
+    let body: Option<Span> = if cx.decl is .Some(id) { c.ws.decl(id).body } else { .None }
+    match c.word(i - 1) {
+        .Arrow => return true
+        .For | .Impl => return body is .None
+        .Mut | .View | .Move | .Question => return c.back(i, 2) is .Colon | .Arrow | .Less
+        .Colon => {
+            // A parameter, a struct field or a `let`; a literal's `name:` wants a value.
+            if c.back(i, 3) is .Let | .Mut { return true }
+            let .Some(b) = enclosing(c.ts, i) else { return true }
+            return !(body is .Some(own) && b >= own.s)
+        }
+        .OpenBracket => return i > 1 && c.wants_type(i - 1, cx)
+        _ => {}
+    }
+    if c.word(i - 1) is .OpenParen | .Comma && enclosing(c.ts, i) is .Some(b) {
+        if c.word(b) is .OpenParen && c.is_mark(b) && c.wants_type(b, cx) { return true }
+    }
+    if !(c.word(i - 1) is .Less | .Comma) { return false }
+    let depth: u64 = 0
+    let j = i
+    while j > 0 && i - j < 59 {
+        j -= 1
+        match c.ts[j].word {
+            .Greater => depth += 1
+            .Less => {
+                if depth == 0 { return j > 0 && c.is_name(j - 1) && c.ts[j - 1].e == c.ts[j].s }
+                depth -= 1
+            }
+            .OpenParen => if depth == 0 { return false }
+            .Comma | .Dot | .Bar | .Colon | .Plus | .Question | .Arrow | .CloseParen | .OpenBracket | .CloseBracket => {}
+            _ => if c.ts[j].kind is .Mark { return false }
+        }
+    }
+    false
+}
+
+priv fn Offers.add_word(mut list: Offers, word: str, sort: str) { list.add(Item { label: "$word", kind: ITEM_KEYWORD, sort: "$sort", insert: "$word" }) }
+
+/// The fields that a literal or a pattern does not have yet.
+priv fn Code.offer_fields(c: Code, lit: Literal, b: u64, i: u64, cx: Context, mut list: Offers) {
+    let fields = c.ws.decl(lit.owner).slots(lit.variant)
+    // One field out of reach, and the whole literal or pattern is refused.
+    if lit.variant is .None && fields.any({ f => !c.ws.can_reach(f, lit.owner, cx, .Write) }) { return }
+    let used = c.names_in(b, i)
+    for f in fields {
+        if used.contains(f.name) { continue }
+        let short = cx.has(f.name) || list.after == ':'
+        list.add(Item {
+            label: f.name.clone(), kind: ITEM_FIELD, sort: if f.has_default { "1" } else { "0" }, detail: type_text(f.ty), doc: f.doc.clone(),
+            insert: if short { f.name.clone() } else { "${f.name}: $$1" },
+        })
+    }
+}
+
+/// The first words of the entries in the brace at `b`, but for the one at `i`.
+pub fn Code.names_in(c: Code, b: u64, i: u64) -> Set<str> {
+    let out: Set<str> = []
+    let end = skip(c.ts, b, c.ts.len())
+    let j = b + 1
+    while j + 1 < end {
+        if j != i && c.is_name(j) && (c.back(j, 1) is .OpenBrace | .Comma || c.is_first(j)) { let _ = out.insert(c.str(j).to_owned()) }
+        j = if c.word(j).opens() { skip(c.ts, j, end) } else { j + 1 }
+    }
+    out
+}
+
+/// What comes after the dot at `cur.i - 1`, in the chain that begins at `start`.
+priv fn Code.offer_members(c: Code, start: u64, cur: Cursor, mut cx: Context, mut list: Offers) {
+    let ws = c.ws
+    let dot = cur.i - 1
+    if (dot - start) % 2 == 1 && c.is_path(start, dot) && !cx.has(c.str(start)) && offer_path(ws, c.path(start, dot), cx, mut list) { return }
+    let ty = c.expr(start, dot, mut cx).ty
+    if ty.is_unknown() { return }
+    let owner = ws.type_decl(ty, cx.site())
+    let how: Use = if c.word(if cur.typing { cur.i + 1 } else { cur.i }).assigns() { .Write } else { .Read }
+    if owner is .Some(id) && ws.decl(id).kind is .Struct {
+        let d = ws.decl(id)
+        let sub = bind_params(d, ty)
+        for f in d.fields {
+            if !ws.can_reach(f, id, cx, how) { continue }
+            list.add(Item {
+                label: f.name.clone(), kind: ITEM_FIELD, sort: "0", detail: ": ${type_text(or_else(ws.subst(f.ty, sub, owner), f.ty.clone()))}", doc: f.doc.clone(), insert: f.name.clone(),
+            })
+        }
+    }
+    if ty.shape is .Tuple {
+        for n in 0..ty.parts.len() { list.add(Item { label: "$n", kind: ITEM_FIELD, sort: "0", detail: ": ${type_text(ty.parts[n])}", insert: "$n" }) }
+    }
+    for id in ws.methods(ty, cx.site()) { if ws.can_use(id, cx, .Name) { list.add_decl(ws, id, Offer { sort: "2", on_value: true }) } }
+    if ty.shape is .Path && cx.type_param(ty.name) is .Some(p) {
+        for bound in p.bounds {
+            let .Some(op) = ws.resolve(bound, cx.ns) else { continue }
+            for id in ws.owned_by(ws.decl(op).full) { if ws.decl(id).kind is .Fn { list.add_decl(ws, id, Offer { sort: "2", on_value: true }) } }
+        }
+    }
+    if !list.has("clone") {
+        list.add(Item { label: "clone", kind: ITEM_METHOD, sort: "4", detail: "()", description: "-> ${type_text(ty.with_mode(.Plain))}", insert: "clone()" })
+    }
+}
+
+/// What is below a type or a namespace. False when the path means neither.
+priv fn offer_path(ws: Workspace, path: str, cx: Context, mut list: Offers) -> bool {
+    let named = if path == "Self" { ws.type_decl(cx.self_type, cx.site()) } else { ws.resolve(path, cx.ns) }
+    let full: Vec<str> = []
+    if named is .Some(id) {
+        if ws.decl(id).kind is .Const { return false }
+        let target = ws.type_decl(Type.named(path), cx.site())
+        full.push(ws.decl(target ?? id).full.clone())
+    } else {
+        full = ws.namespaces_of(path, cx.ns)
+    }
+    for q in full {
+        let below = ws.below(q)
+        if named is .Some(id) {
+            if ws.decl(id).kind is .Enum { list.add_variants(ws, id, VariantOffer { sort: "0" }) }
+            for m in ws.methods(Type.named(q), Site { scope: "" }) {
+                if !below.any({ x => x == ws.decl(m).short }) && ws.can_use(m, cx, .Name) { list.add_decl(ws, m, Offer { sort: "6" }) }
+            }
+        }
+        for name in below {
+            let .Some(id) = ws.named(if q.is_empty() { "$name" } else { "$q.$name" }) else {
+                list.add(Item { label: "$name", kind: ITEM_NAMESPACE, sort: "4", insert: "$name" })
+                continue
+            }
+            if !ws.can_use(id, cx, .Path) || (named is .None && ws.resolve("$path.$name", cx.ns) != .Some(id)) { continue }
+            let makes = named is .Some(_) && (name.starts_with("new") || name.starts_with("from") || name.starts_with("with") || name.starts_with("open"))
+            list.add_decl(ws, id, Offer { sort: if makes { "1" } else { "5" } })
+        }
+    }
+    full.len() > 0
+}
+
+/// `.Variant` at the dot, of the enum that is wanted there or else of any.
+priv fn Code.offer_implicit(c: Code, dot: u64, mut cx: Context, mut list: Offers) {
+    let ws = c.ws
+    let pattern = enclosing(c.ts, dot) is .Some(b) && c.word(b) is .OpenBrace && !c.subject_of(b, mut cx).is_unknown()
+    let want = c.expected(dot, mut cx)
+    if ws.type_decl(want, cx.site()) is .Some(id) && ws.decl(id).kind is .Enum { return list.add_variants(ws, id, VariantOffer { sort: "0", pattern }) }
+    for id in ws.known_enums() { if ws.can_use(id, cx, .Name) { list.add_variants(ws, id, VariantOffer { sort: "5", pattern }) } }
+}
+
+/// Inside `needs { }`, `fails { }` and `provide { }`.
+priv fn offer_clause(ws: Workspace, clause: Word, cx: Context, mut list: Offers) {
+    let errors: Set<DeclId> = [id for id in ws.known_failures()]
+    let typed = !list.word.is_empty()
+    ws.for_each_name { _, id =>
+        let kind = ws.decl(id).kind
+        let error = clause is .Fails && errors.contains(id)
+        let fits = match clause {
+            .Needs => kind is .Service | .Bundle
+            .Provide => kind is .Layer | .Bundle
+            _ => error || (typed && !ws.is_library(id) && kind is .Struct | .Enum)
+        }
+        if fits && ws.can_use(id, cx, .Name) {
+            let sort: str = if ws.is_library(id) { "3" } else if error { "0" } else { "1" }
+            // A function may stand for what it fails with: no parentheses then.
+            let label = spelled(ws, id, cx, false)
+            if fits_word(list.word, label) {
+                list.add(Item { kind: kind.item_kind(), sort, description: kind.word(), full: ws.decl(id).full.clone(), doc: doc_of(ws, id), insert: label.clone(), label })
+            }
+        }
+    }
+    if clause is .Fails { list.add(Item { label: "NotFound", kind: ITEM_STRUCT, sort: "2", insert: "NotFound", full: "std.NotFound" }) }
+}
+
+/// The shortest path that means a declaration in `cx`. With `hidden`, a local hides whatever starts with its name.
+pub fn spelled(ws: Workspace, id: DeclId, cx: Context, hidden: bool) -> str {
+    let full = ws.decl(id).full.clone()
+    let at = full.len()
+    while at > 0 {
+        at -= 1
+        if full.byte(at) != '.' { continue }
+        let path = full[at + 1..]
+        if !(hidden && cx.has(first_name(path))) && ws.resolve(path, cx.ns) == .Some(id) { return as_code(path) }
+    }
+    as_code(full)
+}
+
+pub fn first_name(path: str) -> view str { path[..std.text.find_byte_in(path, 0, path.len(), '.')] }
+
+/// A path as code writes it: `r#match.arm`.
+pub fn as_code(path: str) -> str { if Word.of_name(first_name(path)).is_reserved() { "r#$path" } else { "$path" } }
+
+priv fn Code.offer_types(c: Code, cx: Context, mut list: Offers) {
+    for name in PRIMITIVES { list.add(Item { label: "$name", kind: ITEM_KEYWORD, sort: "3", insert: "$name" }) }
+    for p in cx.type_params { list.add(Item { label: p.name.clone(), kind: ITEM_TYPE_PARAM, sort: "0", insert: p.name.clone() }) }
+    if !cx.self_type.is_unknown() { list.add(Item { label: "Self", kind: ITEM_KEYWORD, sort: "1", detail: type_text(cx.self_type), insert: "Self" }) }
+    for word in ["view", "mut", "move"] { list.add_word(word, "6") }
+    offer_reachable(c.ws, cx, mut list) { id => c.ws.decl(id).kind.is_type() }
+}
+
+/// What a value can start with. What has the type `want` comes first.
+priv fn Code.offer_values(c: Code, cx: Context, want: Type, mut list: Offers) {
+    let ws = c.ws
+    let head = ws.head(want, cx.site()).to_owned()
+    // The innermost of a name comes first, and hides the others.
+    let i = cx.locals.len()
+    while i > 0 {
+        i -= 1
+        let l = cx.locals[i]
+        if l.name == "_" { continue }
+        let fits = !head.is_empty() && !l.ty.is_unknown() && ws.head(l.ty, cx.site()) == head
+        list.add(Item { label: l.name.clone(), kind: ITEM_LOCAL, sort: if fits { "0" } else { "1" }, detail: if l.ty.is_unknown() { "" } else { ": ${type_text(l.ty)}" }, insert: l.name.clone() })
+    }
+    if !list.hole { for word in STATEMENT_WORDS { list.add_word(word, "6") } }
+    offer_reachable(ws, cx, mut list) { id => !(ws.decl(id).kind is .Trait) || !ws.is_library(id) }
+}
+
+/// Names that are usable as they are, then anything else in the program by its path: a parent namespace is no scope.
+priv fn offer_reachable(ws: Workspace, cx: Context, mut list: Offers, keep: DeclId -> bool) {
+    let scopes: Vec<str> = if cx.ns.is_empty() { [""] } else { [cx.ns.clone(), ""] }
+    for scope in scopes {
+        for name in ws.below(scope) {
+            if cx.has(name) || !fits_word(list.word, name) { continue }
+            let .Some(id) = ws.named(if scope.is_empty() { "$name" } else { "$scope.$name" }) else {
+                let code = as_code(name)
+                list.add(Item { label: code.clone(), kind: ITEM_NAMESPACE, sort: "4", insert: code })
+                continue
+            }
+            if !ws.can_use(id, cx, .Name) || ws.resolve(name, cx.ns) != .Some(id) { continue }
+            if keep(id) { list.add_decl(ws, id, Offer { sort: if scope.is_empty() { "3" } else { "2" } }) } else if ws.is_namespace(ws.decl(id).full) { list.add_decl(ws, id, Offer { sort: "6" }) }
+        }
+    }
+    for name in PRELUDE {
+        if cx.has(name) || !fits_word(list.word, name) { continue }
+        let full = prelude_name(name) ?? ""
+        if ws.named(full) is .Some(id) && keep(id) && ws.resolve(name, cx.ns) == .Some(id) { list.add_decl(ws, id, Offer { sort: "4" }) }
+    }
+    // The rest has to wait for a word that narrows it down.
+    list.more = true
+    if list.word.len() < 2 { return }
+    ws.for_each_short { short, ids =>
+        let .Some(at) = find_word(list.word, short) else { return }
+        for id in ids {
+            let d = ws.decl(id)
+            if !keep(id) || !ws.can_use(id, cx, .Name) || ws.named(d.full) != .Some(id) { continue }
+            if !cx.has(short) && ws.resolve(short, cx.ns) == .Some(id) { continue }
+            let library = ws.is_library(id)
+            // Methods are found through a value; offer only what a bare path would call.
+            if library && at > 0 && ws.named(d.owner) is .Some(_) { continue }
+            let label = spelled(ws, id, cx, true)
+            if cx.has(first_name(label)) { continue }
+            list.add_decl(ws, id, Offer { sort: if library { "8" } else { "7" }, label: .Some(label) })
+        }
+    }
+}
+
+/// After `fn`: the types that a function can belong to.
+priv fn Code.offer_owners(c: Code, cx: Context, mut list: Offers) {
+    let ws = c.ws
+    for name in ws.below(cx.ns) {
+        if ws.named(if cx.ns.is_empty() { "$name" } else { "${cx.ns}.$name" }) is .Some(id) && ws.decl(id).kind.is_type() && ws.can_use(id, cx, .Name) {
+            list.add(Item { label: "$name", kind: ws.decl(id).kind.item_kind(), sort: "1", insert: "$name." })
+        }
+    }
+}
+
+priv fn offer_namespaces(ws: Workspace, mut list: Offers) {
+    for f in ws.files {
+        if f.library { continue }
+        // A file has one namespace, as a rule.
+        let last = ""
+        for d in f.own() {
+            if d.ns == last { continue }
+            last = d.ns.clone()
+            list.add(Item { label: d.ns.clone(), kind: ITEM_NAMESPACE, sort: "5", insert: d.ns.clone() })
+        }
+    }
+}
+
+/// An operation that a block should carry out, and what asks for it.
+@derive(Copy)
+pub struct Missing {
+    pub owner: DeclId
+    pub op: DeclId
+}
+
+/// Functions that a trait or service asks for and this impl or layer lacks.
+pub fn missing_ops(ws: Workspace, id: DeclId) -> Vec<Missing> {
+    let have: Set<str> = [d.short.clone() for d in ws.files[id.file].own() if d.parent == .Some(id.index)]
+    let out: Vec<Missing> = []
+    for name in ws.decl(id).serves {
+        let .Some(owner) = ws.resolve_from(name, ws.site_of(id)) else { continue }
+        for op in ws.owned_by(ws.decl(owner).full) {
+            if ws.decl(op).kind is .Fn && !have.contains(ws.decl(op).short) { out.push(Missing { owner, op }) }
+        }
+    }
+    out
+}
+
+/// The signature of an operation as a block that carries it out writes it.
+pub fn block_signature(op: Decl) -> str {
+    let sig = if op.sig.starts_with("pub ") { op.sig[4..] } else { op.sig[0..] }
+    let word = "fn ${op.name}"
+    let at = std.text.find(sig, word) ?? sig.len()
+    if at == sig.len() { sig.clone() } else { "${sig[..at]}fn ${op.short}${sig[at + word.len()..]}" }
+}
+
+priv fn offer_missing(ws: Workspace, id: DeclId, mut list: Offers) {
+    for m in missing_ops(ws, id) {
+        let op = ws.decl(m.op)
+        let sig = block_signature(op)
+        list.add(Item {
+            label: "fn ${op.short}", kind: ITEM_METHOD, sort: "0", detail: sig[std.num.min(3 + op.short.len(), sig.len())..].clone(), filter: .Some(op.short.clone()), full: op.full.clone(),
+            insert: "${sig.replace("$$", r"\$")} {\n    $$0\n}",
+        }, .Some(sig))
+    }
+}

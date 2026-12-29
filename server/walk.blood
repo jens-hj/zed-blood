@@ -58,7 +58,7 @@ priv fn Walk.catch_up(mut w: Walk, at: u64, mut cx: Context) {
     }
 }
 
-/// The walk has come to `at`: whoever waits for a stop up to there sees what is in scope.
+/// Whoever waits for a stop up to `at` sees what is in scope there.
 priv fn Walk.reach(mut w: Walk, at: u64, mut cx: Context, visit: (u64, mut Context) -> ()) {
     while w.next < w.stops.len() && w.stops[w.next] <= at {
         let stop = w.stops[w.next]
@@ -68,7 +68,6 @@ priv fn Walk.reach(mut w: Walk, at: u64, mut cx: Context, visit: (u64, mut Conte
         cx.leave(mark)
         w.next += 1
     }
-    w.catch_up(at + 1, mut cx)
 }
 
 /// Brings into scope what is there at an offset further on in a body.
@@ -83,9 +82,11 @@ pub fn Code.walk_past(c: Code, from: u64, to: u64, stops: [u64], at: u64, mut cx
     let i = from
     while i < to && i < c.ts.len() && c.ts[i].s < at {
         w.reach(c.ts[i].s, mut cx, visit)
+        w.catch_up(c.ts[i].s + 1, mut cx)
         i = if c.ts[i].kind is .Mark { c.walk_mark(i, from, to, at, mut w, mut cx) } else { c.walk_name(i, to, at, mut w, mut cx, visit, on_let) } + 1
     }
     w.reach(at, mut cx, visit)
+    w.catch_up(at, mut cx)
 }
 
 /// Takes in a punctuation token. Returns the last token it dealt with.
@@ -225,6 +226,7 @@ priv fn Code.walk_let(c: Code, i: u64, to: u64, mut w: Walk, mut cx: Context, vi
         let mark = cx.locals.len()
         cx.bind_all(names)
         w.reach(c.ts[eq].s, mut cx, visit)
+        w.catch_up(c.ts[eq].s + 1, mut cx)
         cx.leave(mark)
         w.later.push(Later { from: last.e, names })
     } else {

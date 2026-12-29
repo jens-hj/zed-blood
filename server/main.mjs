@@ -15,6 +15,7 @@ import { Infer } from './infer.mjs'
 import { Linter } from './lint.mjs'
 import * as nav from './navigate.mjs'
 import { Native, run, start } from './native.mjs'
+import { Progress } from './progress.mjs'
 import { symbolAt } from './resolve.mjs'
 import { Connection } from './rpc.mjs'
 import { DEFAULTS, own, settingsFrom, sourcesOf } from './settings.mjs'
@@ -32,7 +33,12 @@ const PATIENCE = { native: 5000, package: 300, program: 10_000 }
 let settings = DEFAULTS
 /** What `settings` is computed from: the user's `initialization_options`, and the latest `settings`. */
 const sources = { initial: undefined, latest: undefined }
-const checkouts = new Checkouts({ bin, log: m => log(m, 2), surveyed: c => pinned(c), finished: c => finished(c) })
+const checkouts = new Checkouts({
+  bin, log: m => log(m, 2), surveyed: c => pinned(c), finished: c => finished(c),
+  progress: { report: (done, total) => progress?.report(done, total), end: () => progress?.end() },
+})
+/** Set when the editor can show it. */
+let progress = null
 /** Open documents: `{uri, version, text, sent, timer, fixed, at}`, keyed by path. */
 const docs = new Map()
 const diagnostics = new Diagnostics((p, list) => editor.notify('textDocument/publishDiagnostics', { uri: uriOf(p), diagnostics: list }))
@@ -140,6 +146,7 @@ async function whole(params) {
 
 async function initialize(params) {
   client = params.capabilities ?? {}
+  if (client.window?.workDoneProgress) progress = new Progress(editor, 'Indexing Blood')
   const folders = params.workspaceFolders?.map(f => pathOf(f.uri)) ?? []
   if (!folders.length && params.rootUri) folders.push(pathOf(params.rootUri))
   root = folders[0] ?? root
@@ -501,7 +508,10 @@ const HANDLERS = {
       here = await whole(params)
       sym = here && symbolAt(here.ws, here.file, here.offset)
       // A use in a file we have not read would keep the old name.
-      if (here?.ws.busy) throw fail(`Still indexing (${here.ws.progress}). Try again in a moment.`)
+      if (here?.ws.busy) {
+        const [done, total] = [here.ws.total - here.ws.left, here.ws.total].map(n => n.toLocaleString('en'))
+        throw fail(`Still indexing (${done} of ${total} files). Try again in a moment.`)
+      }
     }
     const refusal = nav.renamable(sym)
     if (refusal) throw fail(refusal)

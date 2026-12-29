@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import { test } from 'node:test'
 import { Checkouts } from '../checkouts.mjs'
+import { Progress } from '../progress.mjs'
 import { open, place, stub } from './session.mjs'
 
 const PACKAGE = 'Package { name: "app" }\n'
@@ -60,4 +61,28 @@ test('programs are looked for three levels down, not where builds go', async () 
   const all = new Checkouts({ bin: stub })
   await all.addRoot(dir)
   assert.deepEqual([...all].map(c => path.relative(dir, c.root)).sort(), ['a/b/c', 'x', 'x/y'])
+})
+
+test('says how far it is when it takes long, and only then', async () => {
+  const said = []
+  const editor = { request: async (method, { token }) => (said.push([method, token]), {}), notify: (method, { token, value }) => said.push([value.kind, token, value.message]) }
+  const quick = new Progress(editor, 'Indexing', { long: 10_000 })
+  quick.report(1, 2)
+  quick.end()
+  assert.deepEqual(said, [])
+  const slow = new Progress(editor, 'Indexing', { long: 0, often: 0 })
+  slow.report(1000, 6561)
+  await null
+  slow.report(3120, 6561)
+  slow.end()
+  const [[, token]] = said
+  assert.deepEqual(said, [
+    ['window/workDoneProgress/create', token], ['begin', token, '1,000 / 6,561'], ['report', token, '3,120 / 6,561'], ['end', token, undefined],
+  ])
+  // Done before the editor was ready to hear of it.
+  said.length = 0
+  slow.report(1, 2)
+  slow.end()
+  await null
+  assert.deepEqual(said.map(([kind]) => kind), ['window/workDoneProgress/create'])
 })

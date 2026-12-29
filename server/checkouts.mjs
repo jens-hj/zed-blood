@@ -120,9 +120,9 @@ export class Checkout extends Workspace {
     return this.state === 'loading'
   }
 
-  get progress() {
-    const n = x => x.toLocaleString('en')
-    return this.todo ? `${n(this.total - this.todo.length)} of ${n(this.total)} files` : 'looking for files'
+  /** How many files are still to be read. */
+  get left() {
+    return this.todo?.length ?? (this.busy ? this.total : 0)
   }
 
   /** Reads everything at once. */
@@ -243,11 +243,12 @@ export class Checkouts {
    * @param {string} o.bin
    * @param {(c: Checkout) => void} o.surveyed hears of a program whose manifests were read
    * @param {(c: Checkout) => void} o.finished and of one that was read whole
+   * @param {import('./progress.mjs').Progress} o.progress
    */
-  constructor({ bin, log = () => {}, surveyed = () => {}, finished }) {
+  constructor({ bin, log = () => {}, surveyed = () => {}, finished, progress }) {
     this.bin = bin
     this.log = log
-    this.indexer = new Indexer({ log, finished })
+    this.indexer = new Indexer({ log, finished, progress })
     this.surveyed = c => {
       const dir = this.#skillsFor(c.toolchain)
       if (dir) c.loadLibrary(dir)

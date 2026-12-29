@@ -31,6 +31,7 @@ const SERVER: &[(&str, &str)] = &[
     ("main.mjs", include_str!("../server/main.mjs")),
     ("native.mjs", include_str!("../server/native.mjs")),
     ("navigate.mjs", include_str!("../server/navigate.mjs")),
+    ("progress.mjs", include_str!("../server/progress.mjs")),
     ("render.mjs", include_str!("../server/render.mjs")),
     ("resolve.mjs", include_str!("../server/resolve.mjs")),
     ("rpc.mjs", include_str!("../server/rpc.mjs")),

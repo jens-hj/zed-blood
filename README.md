@@ -8,7 +8,7 @@
 - **Completion** of fields, methods, variants, match patterns, struct fields, types, services, layers and manifest keys, with signatures and docs. Names from other namespaces are inserted fully qualified.
 - **Errors** from the compiler as you type, and `blood lint` findings when you save.
 - **Quick fixes**: extend `needs` or `fails`, add missing arms or fields, correct a misspelled name, convert a number, pass with `mut`, and more. `blood lint --fix` is offered where it applies.
-- **Navigation**: definition, type definition, implementations, references, symbols, outline, and hover for locals and fields too.
+- **Navigation**: definition, type definition, implementations, references, call hierarchy, symbols, outline, and hover for locals and fields too.
 - **Rename** across the workspace. It refuses when it finds a use it cannot place, or when the new name already means something there, and says where.
 - **Inlay hints** for types and argument names, and signature help.
 - **Formatting**: indentation, trailing space and blank lines. What is inside a line stays as you wrote it. With `"hard_tabs": true` it indents with tabs.

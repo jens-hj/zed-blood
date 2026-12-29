@@ -6,6 +6,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { codeActions } from './actions.mjs'
+import * as calls from './calls.mjs'
 import { Checkouts, isManifest, readText } from './checkouts.mjs'
 import { complete, signatureHelp } from './complete.mjs'
 import { Diagnostics } from './diagnostics.mjs'
@@ -156,8 +157,15 @@ async function at(params) {
 
 /** The same, for what needs every file: waits for them, though not for ever. */
 async function whole(params) {
-  await Promise.race([checkouts.known(pathOf(params.textDocument.uri))?.done, after(PATIENCE.program)])
+  await programOf(pathOf(params.textDocument.uri))
   return spot(params)
+}
+
+/** The program around a file, once all of it has been read or that takes too long. */
+async function programOf(p) {
+  const ws = checkouts.known(p)
+  await Promise.race([ws?.done, after(PATIENCE.program)])
+  return ws
 }
 
 // Lifecycle
@@ -200,6 +208,7 @@ async function initialize(params) {
       documentRangeFormattingProvider: true,
       codeActionProvider: { codeActionKinds: ['quickfix', 'refactor.rewrite'] },
       renameProvider: { prepareProvider: true },
+      callHierarchyProvider: true,
       ...theirs,
       positionEncoding: 'utf-16',
       textDocumentSync: { openClose: true, change: 2, save: { includeText: false } },
@@ -510,11 +519,9 @@ const HANDLERS = {
       const here = await whole(params)
       const sym = here && symbolAt(here.ws, here.file, here.offset)
       if (!sym) return null
-      const uses = await nav.references(here.ws, here.file, sym, { signal, until })
-      if (uses.gaveUp && !signal.aborted) log(`stopped looking for uses of ${sym.name} after ${PATIENCE.search / 1000} s; there may be more`, 2)
-      const found = await settle(here.ws, sym, uses, signal)
+      const uses = await usesOf(here.ws, here.file, sym, signal, until)
       const own = params.context?.includeDeclaration === false ? nav.definition(here.ws, here.file, sym) : []
-      return found.sure.filter(r => !own.some(d => d.path === r.path && d.s === r.s)).map(location)
+      return uses.filter(r => !own.some(d => d.path === r.path && d.s === r.s)).map(location)
     })
   },
 
@@ -524,6 +531,33 @@ const HANDLERS = {
       const sym = here && symbolAt(here.ws, here.file, here.offset)
       if (!sym) return null
       return nav.referencesIn(here.ws, here.file, sym).sure.map(r => ({ range: lines(here.file).range(r.s, r.e), kind: 1 }))
+    })
+  },
+
+  async 'textDocument/prepareCallHierarchy'(params, signal) {
+    return prefer('callHierarchyProvider', 'textDocument/prepareCallHierarchy', params, signal, async () => {
+      const here = await at(params)
+      const d = here && calls.prepare(here.ws, here.file, here.offset)
+      return d && [callItem(d, here.file.path)].filter(Boolean)
+    })
+  },
+
+  async 'callHierarchy/incomingCalls'(params, signal) {
+    const until = performance.now() + PATIENCE.search
+    return prefer('callHierarchyProvider', 'callHierarchy/incomingCalls', params, signal, async () => {
+      const { ws, d, from } = await called(params.item)
+      if (!d) return null
+      const uses = await usesOf(ws, ws.files.get(from), { kind: 'decl', decl: d, name: d.short, s: d.ns_, e: d.ne }, signal, until)
+      return [...calls.incoming(ws, d, uses)].map(([by, at]) => ({ from: callItem(by, from), fromRanges: at.map(r => lines(ws.files.get(by.file)).range(r.s, r.e)) }))
+    })
+  },
+
+  async 'callHierarchy/outgoingCalls'(params, signal) {
+    return prefer('callHierarchyProvider', 'callHierarchy/outgoingCalls', params, signal, async () => {
+      const { ws, d, from } = await called(params.item)
+      if (!d) return null
+      const table = d.file && lines(ws.files.get(d.file))
+      return [...calls.outgoing(ws, d)].map(([to, at]) => ({ to: callItem(to, from), fromRanges: at.map(r => table.range(r.s, r.e)) })).filter(c => c.to)
     })
   },
 
@@ -646,6 +680,25 @@ const HANDLERS = {
   },
 }
 
+/** A declaration as the call hierarchy shows it. `from` is the file whose program it was asked about. */
+function callItem(d, from) {
+  const at = place(d.std ? { sig: d.sigFile, line: d.sigLine } : { path: d.file, s: d.ns_, e: d.ne })
+  if (!at) return null
+  const range = d.std ? at.range : lines(checkouts.file(d.file)).range(d.s, d.e)
+  return {
+    name: d.name, kind: { fn: 12, const: 14 }[d.kind] ?? 24, detail: d.sig, uri: at.uri, range, selectionRange: at.range,
+    data: { from, q: d.q, path: d.file, s: d.ns_ },
+  }
+}
+
+/** The declaration an item stands for, which may have moved since. */
+async function called({ data }) {
+  const ws = data?.from && (await programOf(data.from))
+  if (!ws?.files.has(data.from)) return {}
+  const same = ws.files.get(data.path)?.decls.filter(d => d.q === data.q) ?? []
+  return { ws, from: data.from, d: same.find(d => d.ns_ === data.s) ?? same[0] ?? ws.tables().byQ.get(data.q) }
+}
+
 /** The edits that format a document, one per run of changed lines, of which `keep` picks some. */
 async function formatted(params, keep) {
   const here = spot(params)
@@ -656,6 +709,13 @@ async function formatted(params, keep) {
   if (next === null || next === text) return null
   const table = lines(here.file)
   return lineEdits(text, next).map(([s, e, newText]) => ({ range: table.range(s, e), newText })).filter(e => keep(e.range))
+}
+
+/** Every use of a symbol, or as many as there is time for. */
+async function usesOf(ws, file, sym, signal, until) {
+  const found = await nav.references(ws, file, sym, { signal, until })
+  if (found.gaveUp && !signal.aborted) log(`stopped looking for uses of ${sym.name} after ${PATIENCE.search / 1000} s; there may be more`, 2)
+  return (await settle(ws, sym, found, signal)).sure
 }
 
 /** Splits same-named identifiers we could not place into uses and strangers, by asking the compiler where each is defined. */

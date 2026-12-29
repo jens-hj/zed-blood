@@ -84,7 +84,11 @@ export function typeDefinition(ws, file, offset) {
 export function implementations(ws, file, offset) {
   const sym = symbolAt(ws, file, offset)
   if (sym?.kind !== 'decl') return []
-  const d = sym.decl
+  return implementing(ws, sym.decl).map(x => ({ path: x.file, s: x.ns_, e: x.kind === 'impl' ? x.ns_ + 4 : x.ne }))
+}
+
+/** The same as declarations. */
+export function implementing(ws, d) {
   const owner = d.kind === 'trait' || d.kind === 'service' ? d : ws.tables().byQ.get(d.owner)
   const op = owner === d ? '' : d.short
   const out = []
@@ -93,8 +97,8 @@ export function implementations(ws, file, offset) {
       const names = x.kind === 'impl' ? [x.trait] : x.kind === 'layer' ? x.services : []
       const type = !op && x.kind === 'impl' && (d.kind === 'struct' || d.kind === 'enum') && ws.head(x.target, x) === d.q
       if (!type && (!owner || !names.some(n => ws.resolveFrom(n, x) === owner))) continue
-      if (!op || type) out.push({ path: f.path, s: x.ns_, e: x.kind === 'impl' ? x.ns_ + 4 : x.ne })
-      else for (const m of f.decls) if (m.parent === x && m.short === op) out.push({ path: f.path, s: m.ns_, e: m.ne })
+      if (!op || type) out.push(x)
+      else out.push(...f.decls.filter(m => m.parent === x && m.short === op))
     }
   }
   return out

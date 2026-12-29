@@ -32,6 +32,10 @@ export function format(text, unit = '    ') {
     }
   }
 
+  // The first `=>` from each token on.
+  const arrows = []
+  for (let j = all.length - 1, at = -1; j >= 0; j--) arrows[j] = at = all[j].t === '=>' ? j : at
+
   const old = lines.map(l => width(/^[ \t]*/.exec(l)[0], unit.length))
   const next = old.slice()
   const stack = []
@@ -79,8 +83,9 @@ export function format(text, unit = '    ') {
       if (x.k === 'p') {
         if (x.t === '(' || x.t === '[' || x.t === '{') {
           // A body opened after a wrapped header belongs to the header's first line.
-          const wrapped = !nested && (stack.length < deep || (x.t === '{' && carried && !closureAt(all, i, l)))
-          stack.push({ t: x.t, at: x, arrow: arrowOf(all, i, l), line: wrapped ? statement : l, statement, hangs: !endsLine(all, i, l) })
+          const wrapped = !nested && (stack.length < deep || (x.t === '{' && carried && !arrowAfter(i, l)))
+          const ends = endsLine(i, l)
+          stack.push({ t: x.t, at: x, arrow: x.t === '{' && ends ? arrowAfter(i, l) : null, line: wrapped ? statement : l, statement, hangs: !ends })
         }
         else if (x.t in CLOSE) {
           const open = stack.pop()
@@ -97,29 +102,16 @@ export function format(text, unit = '    ') {
     return t.s >= starts[l] && t.s < starts[l + 1]
   }
 
-  /** Whether the brace opens `{ x => ...`. */
-  function closureAt(all, i, l) {
-    for (let j = i + 1; all[j] && lineIs(all[j], l); j++) if (all[j].t === '=>') return true
-    return false
-  }
-
-  /** The `=>` of a closure whose parameters are all that follows the brace on its line. */
-  function arrowOf(all, i, l) {
-    if (all[i].t !== '{' || !endsLine(all, i, l)) return null
-    for (let j = i + 1; all[j] && lineIs(all[j], l); j++) if (all[j].t === '=>') return all[j]
-    return null
+  /** The `=>` that follows token `i` on its line, or null: the brace opens `{ x => ...`. */
+  function arrowAfter(i, l) {
+    const t = all[arrows[i + 1]]
+    return t && lineIs(t, l) ? t : null
   }
 
   /** Whether nothing but a closure's `x, y =>` or a comment follows the bracket on its line. */
-  function endsLine(all, i, l) {
-    let j = i + 1
-    if (!all[j] || !lineIs(all[j], l) || all[j].k === 'com') return true
-    if (all[i].t !== '{') return false
-    for (; all[j] && lineIs(all[j], l); j++) {
-      if (all[j].t !== '=>') continue
-      return !all[j + 1] || !lineIs(all[j + 1], l) || all[j + 1].k === 'com'
-    }
-    return false
+  function endsLine(i, l) {
+    const last = i => !all[i + 1] || !lineIs(all[i + 1], l) || all[i + 1].k === 'com'
+    return last(i) || (all[i].t === '{' && !!arrowAfter(i, l) && last(arrows[i + 1]))
   }
 
   const out = []

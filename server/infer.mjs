@@ -13,6 +13,8 @@ const STR = P('str')
 const COMPARE = new Set(['==', '!=', '<', '>', '<=', '>=', '&&', '||', 'is'])
 const ARITH = new Set(['+', '-', '*', '/', '%', '&', '|', '^'])
 const ASSIGN = new Set(['=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<='])
+/** Nesting beyond this is no code anybody wrote. */
+const MAX_DEPTH = 64
 const STOP = new Set([',', ';', ')', ']', '}', '=>', ':', ...ASSIGN])
 
 /** A scope. `all` is shared by every scope copied from it and records each binding made. */
@@ -515,13 +517,11 @@ export class Infer {
   comprehension(i, to, cx) {
     const ts = this.ts
     const close = skip(ts, i, to)
-    let depth = 0
     for (let j = i + 1; j < close - 1; j++) {
       const t = ts[j]
       if (t.k === 'p') {
-        if ('([{'.includes(t.t)) depth++
-        else if (')]}'.includes(t.t)) depth--
-      } else if (t.t === 'for' && depth === 0) {
+        if ('([{'.includes(t.t)) j = skip(ts, j, close) - 1
+      } else if (t.t === 'for') {
         const kw = this.find(j + 1, close, 'in')
         if (kw < 0) return
         const src = this.expr(kw + 1, close - 1, cx)
@@ -564,7 +564,8 @@ export class Infer {
   }
 
   /** Binds the names a pattern introduces. */
-  pattern(i, end, type, cx) {
+  pattern(i, end, type, cx, depth = 0) {
+    if (depth > MAX_DEPTH) return
     // `.A(x) | .B(x)` binds one `x`: the first spelling stands for all of them.
     const names = cx.names ?? new Map()
     if (!cx.names) cx = { ...cx, names }
@@ -595,7 +596,7 @@ export class Infer {
         for (let j = i + 1; j < close - 1; n++) {
           let e = j
           while (e < close - 1 && ts[e].t !== ',') e = '([{'.includes(ts[e].t) && ts[e].k === 'p' ? skip(ts, e, close - 1) : e + 1
-          this.pattern(j, e, type?.tuple?.[n] ?? null, cx)
+          this.pattern(j, e, type?.tuple?.[n] ?? null, cx, depth + 1)
           j = e + 1
         }
         i = close
@@ -624,10 +625,10 @@ export class Infer {
       for (let k = j + 1; k < close - 1; ) {
         let e = k
         while (e < close - 1 && ts[e].t !== ',') e = '([{'.includes(ts[e].t) && ts[e].k === 'p' ? skip(ts, e, close - 1) : e + 1
-        if (next.t === '(') this.pattern(k, e, fieldType(fields[n++]), cx)
+        if (next.t === '(') this.pattern(k, e, fieldType(fields[n++]), cx, depth + 1)
         else if (ts[k].k === 'id') {
           const f = fieldType(fields.find(f => f.name === ts[k].t))
-          if (ts[k + 1]?.t === ':' && k + 1 < e) this.pattern(k + 2, e, f, cx)
+          if (ts[k + 1]?.t === ':' && k + 1 < e) this.pattern(k + 2, e, f, cx, depth + 1)
           else if (!KEYWORDS.has(ts[k].t)) bind({ name: ts[k].t, type: f, s: ts[k].s, e: ts[k].e, shorthand: true })
         }
         k = Math.max(e, k) + 1
@@ -703,7 +704,7 @@ export class Infer {
   unary(i, end, cx, header, depth) {
     const ts = this.ts
     const t = ts[i]
-    if (!t || i >= end) return { type: null, i: end }
+    if (!t || i >= end || depth > MAX_DEPTH) return { type: null, i: end }
     if (t.k === 'p' && (t.t === '-' || t.t === '~')) return this.unary(i + 1, end, cx, header, depth + 1)
     if (t.t === '!') return { type: BOOL, i: this.unary(i + 1, end, cx, header, depth + 1).i }
     if (t.k === 'id' && (t.t === 'move' || t.t === 'mut' || t.t === 'view')) return this.unary(i + 1, end, cx, header, depth + 1)

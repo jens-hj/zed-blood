@@ -15,13 +15,17 @@ import { code, lex, skip, skipAngles } from './lexer.mjs'
 const ITEM = new Set(['fn', 'struct', 'enum', 'const', 'type', 'trait', 'impl', 'service', 'layer', 'bundle', 'test', 'prop', 'namespace'])
 const MODIFIER = new Set(['pub', 'priv', 'linear', 'shareable', 'extern'])
 
+/** Real code nests types 10 deep and items 2: what goes on much further is not worth a stack overflow. */
+const MAX_DEPTH = 64
+
 /** Parses one type at `i`. Returns the type (null when unreadable) and the index after it, at most `end`. */
-export function parseType(ts, i, end = ts.length) {
-  const r = typeAt(ts, i, end)
+export function parseType(ts, i, end = ts.length, depth = 0) {
+  if (depth > MAX_DEPTH) return { type: null, i: end }
+  const r = typeAt(ts, i, end, depth + 1)
   return r.i <= end ? r : { type: r.type, i: end }
 }
 
-function typeAt(ts, i, end) {
+function typeAt(ts, i, end, depth) {
   let mode = ''
   while (i < end && ts[i].k === 'id' && ['mut', 'move', 'view', 'dyn'].includes(ts[i].t)) mode = ts[i++].t
   const t = ts[i]
@@ -29,13 +33,13 @@ function typeAt(ts, i, end) {
   let type = null
   if (t.t === '(') {
     const close = skip(ts, i, end)
-    const parts = typeList(ts, i + 1, close - 1)
+    const parts = typeList(ts, i + 1, close - 1, depth)
     i = close
-    if (ts[i]?.t === '->' && i < end) return arrow(ts, i, end, parts, mode)
+    if (ts[i]?.t === '->' && i < end) return arrow(ts, i, end, parts, mode, depth)
     type = parts.length === 1 && ts[close - 2]?.t !== ',' ? parts[0] : { tuple: parts }
   } else if (t.t === '[') {
     const close = skip(ts, i, end)
-    type = { slice: parseType(ts, i + 1, close - 1).type }
+    type = { slice: parseType(ts, i + 1, close - 1, depth).type }
     i = close
   } else if (t.t === '|' || t.t === '||') {
     let j = i + 1
@@ -43,12 +47,12 @@ function typeAt(ts, i, end) {
       while (j < end && ts[j].t !== '|') j++
       if (j >= end) return { type: null, i: end }
     }
-    const parts = t.t === '|' ? typeList(ts, i + 1, j) : []
+    const parts = t.t === '|' ? typeList(ts, i + 1, j, depth) : []
     i = t.t === '|' ? j + 1 : j
-    if (ts[i]?.t === '->') return arrow(ts, i, end, parts, mode)
+    if (ts[i]?.t === '->') return arrow(ts, i, end, parts, mode, depth)
     return { type: { fn: { params: parts, ret: { tuple: [] } }, mode }, i }
   } else if (t.k === 'id' && t.t === 'fn' && ts[i + 1]?.t === '(') {
-    return parseType(ts, i + 1, end)
+    return parseType(ts, i + 1, end, depth)
   } else if (t.k === 'id') {
     let p = t.t
     i++
@@ -60,26 +64,26 @@ function typeAt(ts, i, end) {
     if (i < end && ts[i].t === '<') {
       const close = skipAngles(ts, i, end)
       if (close > 0) {
-        type.a = typeList(ts, i + 1, close - 1)
+        type.a = typeList(ts, i + 1, close - 1, depth)
         i = close
       }
     }
   } else return { type: null, i: i + 1 }
   if (type && mode) type = { ...type, mode }
-  if (i < end && ts[i].t === '->' && type) return arrow(ts, i, end, [type], '')
+  if (i < end && ts[i].t === '->' && type) return arrow(ts, i, end, [type], '', depth)
   return { type, i }
 }
 
-function arrow(ts, i, end, params, mode) {
-  const ret = parseType(ts, i + 1, end)
+function arrow(ts, i, end, params, mode, depth) {
+  const ret = parseType(ts, i + 1, end, depth)
   i = ret.i
   while (i < end && ts[i].k === 'id' && (ts[i].t === 'from' || ts[i].t === 'fails')) {
-    i = ts[i + 1]?.t === '{' ? skip(ts, i + 1, end) : parseType(ts, i + 1, end).i
+    i = ts[i + 1]?.t === '{' ? skip(ts, i + 1, end) : parseType(ts, i + 1, end, depth).i
   }
   return { type: { fn: { params, ret: ret.type }, mode }, i }
 }
 
-function typeList(ts, i, end) {
+function typeList(ts, i, end, depth = 0) {
   const out = []
   while (i < end) {
     if (ts[i].t === ',' || ts[i].t === ';') {
@@ -88,7 +92,7 @@ function typeList(ts, i, end) {
     }
     // `name: T` inside a closure type.
     if (ts[i].k === 'id' && ts[i + 1]?.t === ':' && i + 1 < end) i += 2
-    const r = parseType(ts, i, end)
+    const r = parseType(ts, i, end, depth)
     out.push(r.type)
     i = Math.max(r.i, i + 1)
     while (i < end && ts[i].t !== ',') i++
@@ -215,7 +219,8 @@ export function parse(text) {
   return { text, all, ts, decls, manifest }
 }
 
-function items(text, ts, i, end, ns, parent, decls, docs) {
+function items(text, ts, i, end, ns, parent, decls, docs, depth = 0) {
+  if (depth > MAX_DEPTH) return
   while (i < end) {
     const start = i
     const derives = []
@@ -238,7 +243,7 @@ function items(text, ts, i, end, ns, parent, decls, docs) {
         i++
       } else break
     }
-    if (i >= end) return ns
+    if (i >= end) return
     const kw = ts[i]
     if (kw.k !== 'id' || !ITEM.has(kw.t) || (i > start && ts[i - 1].t === '.')) {
       i = kw.k === 'p' && '([{'.includes(kw.t) ? skip(ts, i, end) : i + 1
@@ -255,14 +260,13 @@ function items(text, ts, i, end, ns, parent, decls, docs) {
       doc: docs(ts[start].s), vis, params: [], tparams: [], ret: null, type: null, fields: [], variants: [], derives,
       body: null, services: [],
     }
-    i = item(text, ts, i, end, d, parent, decls, docs)
+    i = item(text, ts, i, end, d, parent, decls, docs, depth + 1)
     d.e = ts[Math.max(i - 1, 0)].e
     if (d.name) decls.push(d)
   }
-  return ns
 }
 
-function item(text, ts, i, end, d, parent, decls, docs) {
+function item(text, ts, i, end, d, parent, decls, docs, depth) {
   const kwIndex = i
   const headEnd = j => {
     d.sig = (d.vis ? d.vis + ' ' : '') + d.mods + text.slice(ts[kwIndex].s, ts[Math.max(j - 1, kwIndex)].e).replace(/\s*\n\s*/g, ' ')
@@ -306,7 +310,7 @@ function item(text, ts, i, end, d, parent, decls, docs) {
     headEnd(i)
     if (ts[i]?.t === '{') {
       const close = skip(ts, i, end)
-      items(text, ts, i + 1, close - 1, d.ns, d, decls, docs)
+      items(text, ts, i + 1, close - 1, d.ns, d, decls, docs, depth)
       return close
     }
     return ts[i]?.t === ';' ? i + 1 : i
@@ -407,7 +411,7 @@ function item(text, ts, i, end, d, parent, decls, docs) {
   const close = skip(ts, i, end)
   if (d.kind === 'struct') d.fields = parseSlots(text, ts, i + 1, close - 1, docs)
   else if (d.kind === 'enum') d.variants = variants(text, ts, i + 1, close - 1, docs)
-  else if (d.kind !== 'bundle') items(text, ts, i + 1, close - 1, d.ns, d, decls, docs)
+  else if (d.kind !== 'bundle') items(text, ts, i + 1, close - 1, d.ns, d, decls, docs, depth)
   return close
 }
 

@@ -91,6 +91,16 @@ fn every_query_fits_the_grammar() {
 }
 
 #[test]
+fn code_inside_a_string_is_marked_as_code() {
+    let source = "namespace a\nfn f() { \"x ${o.total} $y\" }\n";
+    let Some(all) = matches("highlights.scm", source) else {
+        return;
+    };
+    let code: Vec<_> = all.iter().filter_map(|m| m.text("embedded")).collect();
+    assert_eq!(code, ["${o.total}"]);
+}
+
+#[test]
 fn the_outline_shows_a_namespace_as_one_name() {
     let Some(items) = matches("outline.scm", "namespace shop.tools\n\npub fn main() {}\n") else {
         return;

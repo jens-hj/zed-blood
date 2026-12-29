@@ -12,7 +12,8 @@
 (escape_sequence) @string.escape
 (string_dollar) @string.escape
 (interpolation_name) @variable.special
-(interpolation_expression "${" @punctuation.special "}" @punctuation.special)
+; What a theme has no colour for would otherwise look like the string around it.
+(interpolation_expression "${" @punctuation.special "}" @punctuation.special) @embedded
 (tagged_string tag: (primary (path (path_segment [(identifier) (raw_identifier)] @function.call))))
 (tagged_string tag: (member_expr property: (identifier) @function.call))
 (char) @string

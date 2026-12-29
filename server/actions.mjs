@@ -143,9 +143,15 @@ const FIX = {
   syntax_error({ d, text, infer, add }) {
     const cast = /no `as` cast operator; use `(\.\w+\(\))`/.exec(d.message)?.[1]
     if (cast) {
+      const { ts } = infer
       const i = infer.indexAt(d.s)
-      const type = parseType(infer.ts, i + 1)
-      if (infer.ts[i]?.t === 'as' && i > 0) add(`Convert with \`${cast}\``, [[infer.ts[i - 1].e, infer.ts[type.i - 1].e, cast]])
+      if (ts[i]?.t !== 'as' || i === 0) return
+      const [s, e] = [ts[i - 1].e, ts[parseType(ts, i + 1).i - 1].e]
+      // `n + m as u64`: only the writer knows whether the sum was meant.
+      const from = infer.chainStart(i)
+      const all = sumStart(infer, from)
+      add(`Convert with \`${cast}\``, [[s, e, cast]], { preferred: all === from })
+      if (all < from) add(`Convert all of it with \`${cast}\``, [[ts[all].s, ts[all].s, '('], [s, e, ')' + cast]], { preferred: false })
       return
     }
     const raw = /use `(r#\w+)` to name it/.exec(d.message)?.[1]
@@ -197,6 +203,22 @@ function insertInList(text, close, names) {
 function near(ws, q, ns) {
   const d = ws.tables().byQ.get(q)
   return d ? spelled(ws, d, ns) : q
+}
+
+/** Where the arithmetic whose last operand starts at token `i` begins: `n * m + k` at its `n`. */
+function sumStart(infer, i) {
+  const { ts } = infer
+  for (;;) {
+    const op = ts[i - 1]
+    if (op?.k !== 'p') return i
+    // `<<` is two tokens.
+    const two = ts[i - 2]?.e === op.s && /^(<<|>>)$/.test(ts[i - 2].t + op.t)
+    const end = two ? i - 2 : i - 1
+    if ((!two && !/^[-+*\/%&|^]$/.test(op.t)) || ts[end].nl) return i
+    const start = infer.chainStart(end)
+    if (start >= end) return i
+    i = start
+  }
 }
 
 /** Own code before the library, functions of a namespace before those of a type. */

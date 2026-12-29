@@ -506,5 +506,169 @@
         "compiles": true
       }
     }
+  },
+  "a1": {
+    "source": "namespace a1\n\npub fn f(n: u32, m: u32) -> u64 { n + m as u64 }\n",
+    "code": "syntax_error",
+    "message": "Blood has no `as` cast operator; use `.to_u64()` instead",
+    "at": [
+      54,
+      56
+    ],
+    "fixes": {
+      "Convert with `.to_u64()`": {
+        "text": "namespace a1\n\npub fn f(n: u32, m: u32) -> u64 { n + m.to_u64() }\n",
+        "preferred": false,
+        "compiles": false
+      },
+      "Convert all of it with `.to_u64()`": {
+        "text": "namespace a1\n\npub fn f(n: u32, m: u32) -> u64 { (n + m).to_u64() }\n",
+        "preferred": false,
+        "compiles": true
+      }
+    }
+  },
+  "a2": {
+    "source": "namespace a2\n\npub fn f(n: u64, m: u32) -> u64 { n + m as u64 }\n",
+    "code": "syntax_error",
+    "message": "Blood has no `as` cast operator; use `.to_u64()` instead",
+    "at": [
+      54,
+      56
+    ],
+    "fixes": {
+      "Convert with `.to_u64()`": {
+        "text": "namespace a2\n\npub fn f(n: u64, m: u32) -> u64 { n + m.to_u64() }\n",
+        "preferred": false,
+        "compiles": true
+      },
+      "Convert all of it with `.to_u64()`": {
+        "text": "namespace a2\n\npub fn f(n: u64, m: u32) -> u64 { (n + m).to_u64() }\n",
+        "preferred": false,
+        "compiles": false
+      }
+    }
+  },
+  "a3": {
+    "source": "namespace a3\n\npub fn f(n: u32) -> u64 { n as u64 }\n",
+    "code": "syntax_error",
+    "message": "Blood has no `as` cast operator; use `.to_u64()` instead",
+    "at": [
+      42,
+      44
+    ],
+    "fixes": {
+      "Convert with `.to_u64()`": {
+        "text": "namespace a3\n\npub fn f(n: u32) -> u64 { n.to_u64() }\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "a4": {
+    "source": "namespace a4\n\npub fn f(n: u32, m: u32) -> u64 { (n + m) as u64 }\n",
+    "code": "syntax_error",
+    "message": "Blood has no `as` cast operator; use `.to_u64()` instead",
+    "at": [
+      56,
+      58
+    ],
+    "fixes": {
+      "Convert with `.to_u64()`": {
+        "text": "namespace a4\n\npub fn f(n: u32, m: u32) -> u64 { (n + m).to_u64() }\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "a5": {
+    "source": "namespace a5\n\npub fn f(n: u32, m: u32, k: u32) -> u64 { let r = n + m * k as u64\n r }\n",
+    "code": "syntax_error",
+    "message": "Blood has no `as` cast operator; use `.to_u64()` instead",
+    "at": [
+      74,
+      76
+    ],
+    "fixes": {
+      "Convert with `.to_u64()`": {
+        "text": "namespace a5\n\npub fn f(n: u32, m: u32, k: u32) -> u64 { let r = n + m * k.to_u64()\n r }\n",
+        "preferred": false,
+        "compiles": false
+      },
+      "Convert all of it with `.to_u64()`": {
+        "text": "namespace a5\n\npub fn f(n: u32, m: u32, k: u32) -> u64 { let r = (n + m * k).to_u64()\n r }\n",
+        "preferred": false,
+        "compiles": true
+      }
+    }
+  },
+  "a6": {
+    "source": "namespace a6\n\npub fn f(n: i32) -> i64 { -n as i64 }\n",
+    "code": "syntax_error",
+    "message": "Blood has no `as` cast operator; use `.to_i64()` instead",
+    "at": [
+      43,
+      45
+    ],
+    "fixes": {
+      "Convert with `.to_i64()`": {
+        "text": "namespace a6\n\npub fn f(n: i32) -> i64 { -n.to_i64() }\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "a7": {
+    "source": "namespace a7\n\npub fn g(n: u64, m: u64) -> u64 { n + m }\npub fn f(n: u32, m: u32) -> u64 { g(1, n as u64) }\n",
+    "code": "syntax_error",
+    "message": "Blood has no `as` cast operator; use `.to_u64()` instead",
+    "at": [
+      97,
+      99
+    ],
+    "fixes": {
+      "Convert with `.to_u64()`": {
+        "text": "namespace a7\n\npub fn g(n: u64, m: u64) -> u64 { n + m }\npub fn f(n: u32, m: u32) -> u64 { g(1, n.to_u64()) }\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "a8": {
+    "source": "namespace a8\n\npub fn f(n: u32, m: u64) -> bool { m == n as u64 }\n",
+    "code": "syntax_error",
+    "message": "Blood has no `as` cast operator; use `.to_u64()` instead",
+    "at": [
+      56,
+      58
+    ],
+    "fixes": {
+      "Convert with `.to_u64()`": {
+        "text": "namespace a8\n\npub fn f(n: u32, m: u64) -> bool { m == n.to_u64() }\n",
+        "preferred": true,
+        "compiles": true
+      }
+    }
+  },
+  "a10": {
+    "source": "namespace a10\n\npub fn f(n: u32) -> u64 { 1 << n as u64 }\n",
+    "code": "syntax_error",
+    "message": "Blood has no `as` cast operator; use `.to_u64()` instead",
+    "at": [
+      48,
+      50
+    ],
+    "fixes": {
+      "Convert with `.to_u64()`": {
+        "text": "namespace a10\n\npub fn f(n: u32) -> u64 { 1 << n.to_u64() }\n",
+        "preferred": false,
+        "compiles": true
+      },
+      "Convert all of it with `.to_u64()`": {
+        "text": "namespace a10\n\npub fn f(n: u32) -> u64 { (1 << n).to_u64() }\n",
+        "preferred": false,
+        "compiles": true
+      }
+    }
   }
 }

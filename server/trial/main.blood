@@ -1,0 +1,293 @@
+/// Tries the whole server, as a process between an editor and a toolchain:
+///
+///   trial SERVER [BLOOD]
+///
+/// This program plays both. With `BLOOD`, a real toolchain, it compares what the server takes for granted about the
+/// toolchain with that one instead. It has to run where the server's manifest is.
+namespace server.trial
+
+const PACKAGE: str = "Package { name: \"app\" }\n"
+
+/// What the stand-in for the toolchain has for a library.
+const LIBRARY: str = "struct std.Vec<T> { items: buf<T> }\nfn std.Vec.push<T: ?Discard>(mut v: std.Vec<T>, move x: T)\nfn std.Vec.len<T: ?Discard>(v: std.Vec<T>) -> u64\n"
+
+/// The trials so far, and those that failed.
+@derive(Copy)
+pub struct Tally {
+    pub done: u64 = 0
+    pub failed: u64 = 0
+}
+
+/// Runs a trial in a directory of its own.
+pub fn Tally.run(mut t: Tally, name: str, trial: str -> Result<(), Wrong>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let dir = std.test.TempDir.with_prefix("blood-trial-")?
+    let began = std.sys.Clock.now()
+    let path = std.sys.Fs.resolve(dir.path()) catch { std.sys.IoError { .. } => dir.path().clone() }
+    let outcome = trial(server.with_slashes(path))
+    let took = (std.sys.Clock.now() - began) / MS
+    std.test.TempDir.close_quiet(move dir)
+    t.done += 1
+    match outcome {
+        .Ok(_) => std.sys.Stdio.eprintln("ok      $name ($took ms)")
+        .Err(error) => {
+            t.failed += 1
+            std.sys.Stdio.eprintln("FAILED  $name: ${error.what}")
+        }
+    }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.is_empty() {
+            std.sys.Stdio.eprintln("trial SERVER [BLOOD]")
+            return 2
+        }
+        if is_toolchain(args[0]) { return play_toolchain(args)? }
+        std.sys.Process.ignore_sigpipe()
+        let tally = Tally {}
+        let own = std.path.resolve(args[0])?
+        if args.len() > 1 { compare(mut tally, own, std.path.resolve(args[1])?)? } else { try_out(mut tally, own)? }
+        std.sys.Stdio.eprintln("${tally.done - tally.failed} of ${tally.done} trials went well")
+        if tally.failed == 0 { 0 } else { 1 }
+    }
+}
+
+fn try_out(mut tally: Tally, server_path: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let programs = Programs { server: server_path.clone(), blood: server.with_slashes(std.sys.Process.self_path()?) }
+    tally.run("joins what the compiler and the linter say") { dir => try joins(programs, dir) }?
+    tally.run("fills in what the toolchain lacks") { dir => try fills_in(programs, dir) }?
+    tally.run("fixes a file") { dir => try fixes(programs, dir) }?
+    tally.run("starts a crashed toolchain again") { dir => try starts_again(programs, dir) }?
+    tally.run("works without a toolchain") { dir => try works_alone(programs, dir) }?
+    tally.run("does not wait for a slow toolchain") { dir => try is_patient(programs, dir) }?
+    tally.run("tells the toolchain what nobody waits for") { dir => try cancels(programs, dir) }?
+    tally.run("leaves, and takes the toolchain along") { dir => try leaves(programs, dir) }?
+    tally.run("answers while it reads a large program") { dir => try reads_on(programs, dir) }?
+    tally.run("lets nobody wait for a long search") { dir => try searches(programs, dir) }?
+    tally.run("reads what fits in its memory") { dir => try fills_memory(programs, dir) }?
+    tally.run("lives with half-typed code and odd messages") { dir => try survives(programs, dir) }?
+}
+
+fn joins(programs: Programs, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Wrong } {
+    let e = start(programs, dir, [("main.blood", "namespace a\nfn f() {\n    // é\n    let unused = 1\nbad\n}\n")])?
+    defer Editor.close(move e)
+    check(e.hello.contains(js("'version':'9'")), e.hello)?
+    check_same(e.problems("main.blood", 2)?, "unbound_name 4:0, unused_local 3:8")?
+    // What the linter found moves with edits above it.
+    e.seen.clear()
+    e.write("main.blood", 1, 0, 0, "\n\n")
+    check_same(e.problems("main.blood", 2)?, "unbound_name 6:0, unused_local 5:8")?
+}
+
+fn fills_in(programs: Programs, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Wrong } {
+    place(dir, [("home/default/share/skill/std.sig", LIBRARY)])?
+    let e = start(Programs { env: [("BLOOD_HOME", "$dir/home")], ..programs.clone() }, dir, [("main.blood", "namespace a\nfn f(v: Vec<u64>) {\nlet n = v.len()\n    v.pu\n}\n")])?
+    defer Editor.close(move e)
+    check_same(e.ask("textDocument/hover", e.at("main.blood", 0, 3))?, js("{'contents':'native hover'}"))?
+    let hover = e.ask("textDocument/hover", e.at("main.blood", 2, 4))?
+    check(hover.contains("let n: u64"), hover)?
+    let list = e.ask("textDocument/completion", e.at("main.blood", 3, 8))?
+    let doc = server.read_json(list)
+    let push = server.json_at(doc.root(), ["items"], "") { items => server.json_raw(items.at(0) ?? items) }
+    check(push.contains(js("'newText':'push(move $${1:x})'")), list)?
+    let resolved = e.ask("completionItem/resolve", push)?
+    check(resolved.contains("Adds an item at the end"), resolved)?
+    let edits = e.ask("textDocument/formatting", e.at("main.blood", 0, 0, ",'options':{'tabSize':4,'insertSpaces':true}"))?
+    check(edits.contains(js("'newText':'    let n = v.len()\\n'")), edits)?
+    let symbols = e.ask("textDocument/documentSymbol", e.at("main.blood", 0, 0))?
+    check(symbols.contains(js("'name':'f'")), symbols)?
+    let error = e.refused("textDocument/rename", e.at("main.blood", 1, 3, ",'newName':'let'"))?
+    check(error.contains("not a valid name"), error)?
+}
+
+fn fixes(programs: Programs, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Wrong } {
+    let e = start(programs, dir, [("main.blood", "namespace a\nfn f() -> u64 { provide { Arena } { 1 } }\n")])?
+    defer Editor.close(move e)
+    check_same(e.problems("main.blood", 1)?, "dead_provide_arena 1:16")?
+    let fix = js("{'command':'blood.lintFix','arguments':['${e.uri("main.blood")}']}")
+    let _ = e.ask("workspace/executeCommand", fix)?
+    check_same(text_of("${e.dir}/main.blood"), "namespace a\nfn f() -> u64 { { 1 } }\n")?
+    e.write("main.blood", 0, 0, 0, "// x\n")
+    let error = e.refused("workspace/executeCommand", fix)?
+    check(error.contains("Save the file first"), error)?
+}
+
+fn text_of(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? "" }
+
+fn starts_again(programs: Programs, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Wrong } {
+    let e = start(programs, dir, [("main.blood", "namespace a\n")])?
+    defer Editor.close(move e)
+    e.write("main.blood", 1, 0, 0, "CRASH")
+    let _ = e.wait("window/logMessage") { p => p.contains("restarting") }?
+    e.write("main.blood", 1, 0, 5, "bad")
+    check_same(e.problems("main.blood", 1)?, "unbound_name 1:0")?
+    check_same("${e.heard("start").len()} started", "2 started")?
+}
+
+fn works_alone(programs: Programs, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Wrong } {
+    let e = start(Programs { blood: "$dir/nowhere/blood", ..programs.clone() }, dir, [("main.blood", "namespace a\nfn f(n: u64) { n }\n")])?
+    defer Editor.close(move e)
+    let _ = e.wait("window/showMessage") { p => p.contains("ENOENT") }?
+    let hover = e.ask("textDocument/hover", e.at("main.blood", 1, 5))?
+    check(hover.contains("n: u64"), hover)?
+    e.rest(300)
+    check_same("${e.seen.count { m => m.method == "window/showMessage" }} said", "1 said")?
+}
+
+fn is_patient(programs: Programs, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Wrong } {
+    let e = start(Programs { env: [("BLOOD_START_MS", "6000")], ..programs.clone() }, dir, [("main.blood", "namespace a\nfn f(n: u64) -> u64 {  }\nbad\n")])?
+    defer Editor.close(move e)
+    check(e.took > 4900 && e.took < 5900, "it took ${e.took} ms to start")?
+    let list = e.ask("textDocument/completion", e.at("main.blood", 1, 22))?
+    check(list.contains(js("'label':'n'")), list)?
+    check_same(e.problems("main.blood", 1)?, "unbound_name 2:0")?
+}
+
+/// Waits until the toolchain wrote down something.
+fn Editor.hears(mut e: Editor, what: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { Wrong } {
+    for _ in 0..200 {
+        let heard = e.heard(what)
+        if !heard.is_empty() { return heard }
+        e.rest(25)
+    }
+    fail Wrong { what: "the toolchain never heard $what" }
+}
+
+fn cancels(programs: Programs, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Wrong } {
+    let e = start(programs, dir, [("main.blood", "namespace a\n")])?
+    defer Editor.close(move e)
+    let id = e.question("trial/think", "{}")
+    let _ = e.hears("thinks")?
+    e.tell("$$/cancelRequest", js("{'id':$id}"))
+    let error = e.answer(id)?.error
+    check(error.contains("-32800"), error)?
+    let _ = e.hears("cancelled")?
+}
+
+/// An editor may say goodbye, just close the pipes, or have the server ended.
+@derive(Copy)
+enum End { Exit, Shutdown, Silence, Term, Kill }
+
+fn leaves(programs: Programs, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Wrong } {
+    let ways: Vec<(str, End)> = [("exit", .Exit), ("shutdown and exit", .Shutdown), ("the end of its input", .Silence)]
+    if !(std.os.target() is .Windows) { ways.append_move([("SIGTERM", .Term), ("shutdown and SIGKILL", .Kill)]) }
+    for (name, way) in ways {
+        let e = start(programs, dir, [("main.blood", "namespace a\n// BUSY\n")])?
+        defer Editor.close(move e)
+        let _ = e.hears("text")?
+        let child = (try std.text.parse_u64(e.heard("start")[0])).ok() ?? 0
+        check(is_alive(child), "$name: no toolchain to end")?
+        let pid = e.process.pid().to_u64()
+        match way {
+            .Exit => e.tell("exit", "null")
+            .Shutdown => {
+                let _ = e.ask("shutdown", "null")?
+                e.tell("exit", "null")
+            }
+            .Silence => std.sys.IoChild.close_stdin(mut e.process)
+            .Term => signal(pid, std.os.SIGTERM)
+            .Kill => {
+                let _ = e.ask("shutdown", "null")?
+                signal(pid, std.sys.SIGKILL)
+            }
+        }
+        let exit = e.process.wait_within(5000 * MS) catch { std.sys.IoError { .. } => .None }
+        check(exit is .Some(_), "$name: the server stays")?
+        if way is .Shutdown { check(exit is .Some(.Code { code }) && code == 0, "$name: the exit code is not 0")? }
+        // Gone once whoever takes care of orphans has seen it.
+        let waits: u64 = 0
+        while is_alive(child) && waits < 20 {
+            std.sys.Clock.sleep(std.time.millis(25))
+            waits += 1
+        }
+        let left = is_alive(child)
+        if left { signal(child, std.sys.SIGKILL) }
+        check(!left, "$name: the toolchain stays")?
+    }
+}
+
+/// A program of many files, each with a few things in it, after its first one.
+fn many(main: str, count: u64) -> Vec<(str, str)> {
+    let files = [("main.blood", "$main"), ("package.blood", PACKAGE)].to_vec()
+    for i in 0..count {
+        let items = ["/// What $k does.\npub fn f${i}_$k(count: u64, name: str) -> u64 { count + $k }\n" for k in 0..12]
+        files.push(("d${i % 50}/f$i.blood", "namespace app.n$i\n\n${std.text.join(items, "\n")}"))
+    }
+    files
+}
+
+fn reads_on(programs: Programs, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Wrong } {
+    let e = start(programs, dir, many("namespace app\n\npub fn main(n: u64) -> u64 {  }\n", 3000))?
+    defer Editor.close(move e)
+    check(e.took < 1000, "it took ${e.took} ms to start")?
+    let began = std.sys.Clock.now()
+    let list = e.ask("textDocument/completion", e.at("main.blood", 2, 30))?
+    let took = (std.sys.Clock.now() - began) / MS
+    check(list.contains(js("'label':'n'")), list)?
+    check(took < 200, "a completion took $took ms")?
+    // This needs every file, and waits.
+    let found = e.ask("workspace/symbol", js("{'query':'f2999_11'}"))?
+    check(found.contains(js("'name':'f2999_11'")), found)?
+}
+
+fn searches(programs: Programs, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Wrong } {
+    // A function that 1000 files use all over.
+    let files = [("main.blood", "namespace app\n\npub fn go(n: u64) -> u64 {  }\n"), ("package.blood", PACKAGE)].to_vec()
+    for i in 0..1000u64 {
+        let uses = ["pub fn f$k(n: u64) -> u64 { let a = app.go(n: n); let b = app.go(n: a); app.go(n: b) }\n" for k in 0..12]
+        files.push(("f$i.blood", "namespace app.n$i\n\n${std.text.join(uses, "")}"))
+    }
+    let e = start(programs, dir, files)?
+    defer Editor.close(move e)
+    let _ = e.ask("workspace/symbol", js("{'query':'zz'}"))?
+    let everywhere = e.at("main.blood", 2, 8, ",'context':{'includeDeclaration':true}")
+    let dropped = e.question("textDocument/references", everywhere)
+    let search = e.question("textDocument/references", everywhere)
+    e.tell("$$/cancelRequest", js("{'id':$dropped}"))
+    let list = e.ask("textDocument/completion", e.at("main.blood", 2, 28))?
+    check(list.contains(js("'label':'n'")), list)?
+    check(!e.answers.contains(search), "the search came first")?
+    let error = e.answer(dropped)?.error
+    check(error.contains("-32800"), error)?
+    let found = e.answer(search)?.result
+    check_same("${std.text.count(found, js("'uri'"))} uses", "36001 uses")?
+}
+
+fn fills_memory(programs: Programs, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Wrong } {
+    let files = [
+        ("app/main.blood", "namespace app\n\npub fn near(n: u64) -> u64 { let twice = n * 2\n    twice }\npub fn main() -> u64 { near(1) }\n"),
+        ("app/package.blood", PACKAGE), ("far/package.blood", "Package { name: \"far\" }\n"), ("workspace.blood", "Workspace { members: [\"*\"] }\n"),
+    ].to_vec()
+    for i in 0..1200u64 {
+        let items = ["pub fn does_something_$k(first_argument: std.Vec<u64>, second_argument: str, third: u64) -> std.Option<u64> fails { NotFound } { third }\n" for k in 0..60]
+        files.push(("far/d${i % 20}/f$i.blood", "namespace far.n$i\n\n${std.text.join(items, "")}"))
+    }
+    let e = start(Programs { args: ["--memory", "40"], ..programs.clone() }, dir, files)?
+    defer Editor.close(move e)
+    let said = e.wait("window/showMessage", { p => p.contains("too large") }, 30)?
+    check(said.contains("of 1,204 files are read"), said)?
+    let error = e.refused("textDocument/rename", e.at("app/main.blood", 4, 24, ",'newName':'close'"))?
+    check(error.contains("of 1,204 files are indexed"), error)?
+    let renamed = e.ask("textDocument/rename", e.at("app/main.blood", 3, 5, ",'newName':'double'"))?
+    check_same("${std.text.count(renamed, "double")} places", "2 places")?
+}
+
+fn survives(programs: Programs, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Wrong } {
+    let half = ["fn s() -> |", "type F = |", "const X: |", "impl T for |", "|x: u64", "fn f() fails |", "fn f() needs |"]
+    let files = [("main.blood", "namespace a\n"), ("package.blood", PACKAGE)].to_vec()
+    for i in 0..half.len() { files.push(("half$i.blood", half[i].clone())) }
+    let e = start(programs, dir, files)?
+    defer Editor.close(move e)
+    for i in 0..half.len() {
+        let name = "half$i.blood"
+        e.open(name, "namespace a\n${half[i]}")
+        e.replace(name, "namespace a\n\n${half[i]}")
+        let list = e.ask("textDocument/completion", e.at(name, 1, 0))?
+        check(list.contains(js("'label':'struct'")), "${half[i]}: $list")?
+    }
+    check(!e.seen.any { m => m.method == "window/logMessage" }, "it complains about half-typed code")?
+    for method in ["textDocument/didOpen", "textDocument/didChange", "workspace/didChangeWatchedFiles"] { e.tell(method, "null") }
+    let _ = e.wait("window/logMessage") { p => p.contains("textDocument/didOpen") }?
+    let _ = e.ask("textDocument/completion", e.at("main.blood", 1, 0))?
+}

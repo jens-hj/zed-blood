@@ -1,0 +1,230 @@
+/// Compares what the server takes for granted about the toolchain with a real one.
+namespace server.trial
+
+fn compare(mut tally: Tally, server_path: str, blood: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let programs = Programs { server: server_path.clone(), blood: server.with_slashes(blood) }
+    tally.run("reports an error the way the stand-in does") { dir => try reports(programs, dir) }?
+    tally.run("fixes a file, and says what it could not fix") { dir => try fixes_really(programs, dir) }?
+    tally.run("runs, tests and measures an item by its full name") { dir => try runs(blood, dir) }?
+    tally.run("finds what the linter means") { dir => try lints(blood, dir) }?
+    tally.run("words its errors as recorded") { dir => try words(blood, dir) }?
+    tally.run("compiles what a fix writes") { dir => try compiles(blood, dir) }?
+    tally.run("takes every name that is offered") { dir => try takes_names(programs, dir) }?
+}
+
+/// What a command prints, and whether all went well.
+fn output(blood: str, dir: str, args: [str]) -> (bool, str) needs { std.sys.Process } fails { Wrong } {
+    let cmd = std.sys.command(blood)
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.in_dir(mut cmd, dir)
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => fail Wrong { what: "cannot run $blood" } }
+    (out.status is .Code { code } && code == 0, "${out.stdout}${out.stderr}")
+}
+
+fn manifest(name: str, more: str = "") -> (str, str) { ("package.blood", "Package {\n    name: \"$name\"\n$more}\n") }
+
+fn reports(programs: Programs, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Wrong } {
+    let e = start(programs, dir, [("main.blood", "namespace a\n\npub fn hello() -> u64 { 1 }\npub fn f() -> u64 { helo() }\n"), manifest("a")])?
+    defer Editor.close(move e)
+    check_same(e.problems("main.blood", 1)?, "unbound_name 3:20")?
+    let _ = e.wait("textDocument/publishDiagnostics") { p => p.contains(js("'message':'helo is not bound; did you mean a.hello")) }?
+}
+
+fn fixes_really(programs: Programs, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Wrong } {
+    let e = start(programs, dir, [
+        ("main.blood", "namespace a\n\npub fn main() -> u64 {\n    provide { Arena } {\n        let unused = 3u64\n        1\n    }\n}\n"),
+        manifest("a", "    entry: \"a.main\"\n"),
+    ])?
+    defer Editor.close(move e)
+    let fix = js("{'command':'blood.lintFix','arguments':['${e.uri("main.blood")}']}")
+    check_same(e.problems("main.blood", 2)?, "dead_provide_arena 3:4, unused_local 4:12")?
+    let _ = e.ask("workspace/executeCommand", fix)?
+    let text = text_of("${e.dir}/main.blood")
+    check(text.contains("let unused") && !text.contains("Arena"), text)?
+    e.seen.clear()
+    e.replace("main.blood", text)
+    let left = e.problems("main.blood", 1)?
+    check(left.starts_with("unused_local"), left)?
+    let _ = e.ask("workspace/executeCommand", fix)?
+    let _ = e.wait("window/showMessage") { p => p.contains("1 finding has no automatic fix.") }?
+    check_same(text_of("${e.dir}/main.blood"), text)?
+}
+
+/// A program that prints a line.
+fn says(text: str) -> str { "pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {\n    std.sys.Stdio.write_out(\"$text\\n\")?\n}\n" }
+
+fn runs(blood: str, dir: str) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    place(dir, [
+        manifest("shop", "    entry: \"shop.main\"\n    caps: [.Stdio]\n"),
+        ("main.blood", "namespace shop\n\n${says("the first")}test \"a, b: (c).d\" { assert false }\n"),
+        ("tools/main.blood", "namespace shop.tools\n\n${says("the second")}test \"a, b: (c).d\" { assert true }\ntest \"other\" { assert false }\nprop \"holds\" (n: u64) { assert n == n }\npub fn bench_x(mut b: std.perf.Bencher) -> u64 { 1 }\npub fn bench_y(mut b: std.perf.Bencher) -> u64 { 1 }\n"),
+    ])?
+    let tools = "$dir/tools"
+    for args in [["run", "shop.tools.main"].to_vec(), ["run", "--release", "shop.tools.main"].to_vec(), ["run", "main.blood"].to_vec()] {
+        let (_, said) = output(blood, tools, args)?
+        check_same(said, "the second\n")?
+    }
+    for args in [["test", "shop.tools.a, b: (c).d"].to_vec(), ["test", "--release", "shop.tools.a, b: (c).d"].to_vec(), ["test", "--fuzz", "1s", "shop.tools.holds"].to_vec()] {
+        let (well, said) = output(blood, tools, args)?
+        check(well && said.contains("picked=1 ") && said.contains("passed=1 failed=0"), said)?
+    }
+    let (_, measured) = output(blood, tools, ["bench", "shop.tools.bench_x"])?
+    check(measured.contains("shop.tools.bench_x") && !measured.contains("bench_y"), measured)?
+}
+
+/// Code with something to find, and what each finding is about: its rule, the text it covers, and a `!` if that is all.
+const FINDINGS: [(str, str); 7] = [
+    ("pub fn main() -> u64 {\n    let unused: u64 = 1\n    let other = 2u64\n    other + 1\n}\n", "unused_local unused!"),
+    ("pub fn main() -> u64 {\n    let ns: Vec<u64> = [1, 2]\n    let ones = ns.map(|n: u64| {\n        1u64\n    })\n    ones.len()\n}\n", "unused_closure_param n!"),
+    ("pub fn main() -> u64 needs { std.sys.Env, std.sys.Stdio } { helper() }\n\n/// Runs.\n@inline\nfn helper() -> u64\n    needs { std.sys.Stdio }\n{\n    1\n}\n", "unused_needs std.sys.Stdio!, unused_needs std.sys.Env!"),
+    ("pub struct Odd { n: u64 }\npub struct Bad { why: str }\n\npub fn main() -> u64 fails { Odd, Bad } {\n    if false { fail Odd { n: 1 } }\n    1\n}\n", "unmarked_copy Odd, unused_fails Bad!"),
+    ("pub fn main() -> u64 {\n    provide { Arena } {\n        let t = 3u64\n        t + 1\n    }\n}\n", "dead_provide_arena provide { Arena }!"),
+    ("pub fn main() -> u64 { 1 }\n\npub fn extra(n: u64) -> u64 {\n    n\n}\n\ntest \"one\" { assert extra(1) == 1 }\n", "unwired_export extra"),
+    ("pub fn main() -> u64 { 1 }\n\ntest \"maybe\" {\n    if main() == 1 {\n        assert main() == 1\n    }\n}\n", "conditional_assert \"maybe\""),
+]
+
+fn lints(blood: str, dir: str) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    for i in 0..FINDINGS.len() {
+        let (code, want) = FINDINGS[i]
+        let text = "namespace rec\n\n$code"
+        let root = "$dir/$i"
+        place(root, [manifest("rec", "    entry: \"rec.main\"\n"), ("main.blood", text.clone())])?
+        let (_, printed) = output(blood, root, ["lint", "--json", "$root/main.blood"])?
+        let doc = server.read_json(printed)
+        let found = server.locate(server.read_findings(doc.root()) ?? [], "$root/main.blood", root, text)
+        check_same(std.text.join(["${f.rule} ${text[f.s..f.e]}${if f.exact { "!" } else { "" }}" for f in found], ", "), want)?
+    }
+}
+
+fn records() -> Vec<Recorded> needs { std.sys.Fs } fails { Wrong } {
+    recorded() catch { _ => fail Wrong { what: "cannot read recorded/fixes.json; run this in the directory of the server" } }
+}
+
+fn words(blood: str, dir: str) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    for r in records()? {
+        let root = "$dir/${r.name}"
+        place(root, [manifest("rec"), ("main.blood", r.source.clone())])?
+        let (_, said) = output(blood, root, ["check"])?
+        check(said.contains(std.text.lines(r.message)[0]), "${r.name}: no ${r.message} in\n$said")?
+    }
+}
+
+fn compiles(blood: str, dir: str) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    // What does not compile has a package of its own. The others share one, each in its own namespace.
+    let shared: Vec<Vec<(str, str)>> = []
+    for r in records()? {
+        for i in 0..r.fixes.len() {
+            let f = r.fixes[i]
+            if shared.len() <= i { shared.push([manifest("rec")]) }
+            if f.compiles {
+                shared[i].push(("${r.name}.blood", f.text.clone()))
+            } else {
+                let root = "$dir/${r.name}-$i"
+                place(root, [manifest("rec"), ("main.blood", f.text.clone())])?
+                let (well, _) = output(blood, root, ["check"])?
+                check(!well, "${f.title} in ${r.name} compiles after all")?
+            }
+        }
+    }
+    check(!shared.is_empty(), "there are no fixes")?
+    for i in 0..shared.len() {
+        place("$dir/$i", shared[i])?
+        let (well, said) = output(blood, "$dir/$i", ["check"])?
+        check(well, said)?
+    }
+}
+
+const NAMES: [(str, str); 5] = [
+    ("parent.blood", "namespace p\n\npub fn who(n: u64) -> u64 { n }\npub struct Whole { pub n: u64 }\npub const WHOSE: u64 = 1\npriv fn who_not() -> u64 { 1 }\npub trait Whose { fn go(x: Self) -> u8; }\n"),
+    ("sibling.blood", "namespace p.sib\n\npub fn who_else() -> u64 { 1 }\n"),
+    ("child.blood", "namespace p.b.kid\n\npub fn who_low() -> u64 { 1 }\npub const WHOLE: u64 = 1\npriv const WHO_HID: u64 = 1\n"),
+    ("same.blood", "namespace p.b\n\npriv fn who_near() -> u64 { 1 }\npriv struct Whom { n: u64 }\npriv fn Whom.far(w: Whom) -> u64 { w.n }\npub fn whom() -> Whom { Whom { n: 1 } }\npub fn r#return() -> u64 { 1 }\n"),
+    ("a.blood", "namespace p.a
+
+pub struct St { pub x: u64, priv y: u64, z: u64 }
+pub struct Open { x: u64, y: u64 }
+pub enum Way { A, B }
+pub service Sv { fn hit() -> u64; }
+pub layer Sv.One: Sv { fn hit() -> u64 { 1 } }
+priv layer Sv.Two: Sv { fn hit() -> u64 { 2 } }
+pub fn St.new() -> St { St { x: 1, y: 2, z: 3 } }
+priv fn St.sec(s: St) -> u64 { s.y }
+pub fn St.sum(s: St) -> u64 { s.x + s.y }
+priv fn hid() -> u64 { 1 }
+pub fn seen() -> u64 { 1 }
+"),
+]
+
+/// What a function takes and what is in it. A `‸` is where something is written.
+const PLACES: [(str, str); 14] = [
+    ("(m: Map<str, u64>)", "let r = wh‸"), ("(m: Map<str, u64>)", "let r = ‸"), ("(m: Map<str, u64>)", "let r = \"v $$wh‸\""), ("(m: Map<str, u64>)", "let r = m.‸"),
+    ("(who: u64, kid: u64)", "let r = wh‸"), ("(mut s: p.a.St)", "let r = s.‸"), ("(mut s: p.a.St)", "s.‸ = 3"), ("(s: Whom)", "let r = s.‸"),
+    ("()", "let r: Wh‸ = 0"), ("()", "let r = p.a.‸"), ("()", "let r = p.a.St.‸"), ("()", "let r = p.a.Open { ‸ }"), ("()", "let r = p.a.St { ‸ }"),
+    ("() needs { ‸ }", "let r = 0"),
+]
+
+/// A snippet with 0 for what is to be filled in, but with the names a closure or an arm gives to things.
+fn filled(snippet: str) -> str {
+    let out = std.text.Builder.new()
+    let i: u64 = 0
+    while i < snippet.len() {
+        if snippet.byte(i) != '$' {
+            let next = std.text.find_byte_in(snippet, i, snippet.len(), '$')
+            out.push_str(snippet[i..next])
+            i = next
+        } else if snippet[i..].starts_with("$${") {
+            let end = std.text.find_from(snippet, "}", i) ?? snippet.len()
+            let name = snippet[(std.text.find_from(snippet, ":", i) ?? i) + 1..end]
+            let arrow = std.text.find_from(snippet, "=>", end) ?? 0
+            out.push_str(if arrow > 0 && !snippet[end..arrow].contains("(") && !snippet[end..arrow].contains(")") { name } else { "0" })
+            i = end + 1
+        } else {
+            out.push_str("0")
+            i += 2
+        }
+    }
+    out.finish()
+}
+
+fn takes_names(programs: Programs, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Wrong } {
+    let files = [("probe.blood", "namespace p.b\n"), manifest("p")].to_vec()
+    files.append_move(NAMES.to_vec())
+    let e = start(programs, "$dir/editor", files)?
+    defer Editor.close(move e)
+    let _ = e.ask("workspace/symbol", js("{'query':'who'}"))?
+    let checked: u64 = 0
+    for n in 0..PLACES.len() {
+        let (head, body) = PLACES[n]
+        let code = "fn probe$head {\n    $body\n}\n"
+        let at = std.text.find(code, "‸") ?? 0
+        let before = code[..at].clone()
+        let after = code[at + "‸".len()..].clone()
+        e.replace("probe.blood", "namespace p.b\n\n$before$after")
+        let line = std.text.count(before, "\n")
+        let start_of_line = if std.text.contains(before, "\n") { (std.text.rfind(before, "\n") ?? 0) + 1 } else { 0 }
+        let list = e.ask("textDocument/completion", e.at("probe.blood", line + 2, before.len() - start_of_line))?
+        let doc = server.read_json(list)
+        let probes: Vec<str> = []
+        let i: u64 = 0
+        while doc.root().get("items") is .Some(items) && items.at(i) is .Some(item) {
+            i += 1
+            // Keywords and namespaces are only the start of something.
+            let kind = server.json_raw_at(item, ["kind"])
+            if kind == "14" || kind == "9" { continue }
+            let from = start_of_line + ((try std.text.parse_u64(server.json_raw_at(item, ["textEdit", "range", "start", "character"]))).ok() ?? 0)
+            let to = start_of_line + ((try std.text.parse_u64(server.json_raw_at(item, ["textEdit", "range", "end", "character"]))).ok() ?? 0)
+            let whole = "$before$after"
+            probes.push("${whole[..from]}${filled(server.json_str(item, ["textEdit", "newText"]))}${whole[to..]}".replace("fn probe", "fn probe_${probes.len()}"))
+        }
+        checked += probes.len()
+        let root = "$dir/$n"
+        place(root, files)?
+        place(root, [("probe.blood", "namespace p.b\n\nfn probe${head.replace("‸", "")} {}\n${std.text.join(probes, "")}")])?
+        let (_, said) = output(programs.blood, root, ["check", "--all-errors"])?
+        // A name nobody knows or may use. That a call lacks its arguments' types is no fault of the name.
+        let refusals = ["rejected unbound_name", "rejected sealed_", "rejected privacy_", "rejected dot_call", "rejected unknown_field"]
+        let wrong = [l.clone() for l in std.text.lines(said) if l.starts_with("[load]") || refusals.any({ r => l.contains(r) })]
+        check(wrong.is_empty(), "$body in probe$head: ${std.text.join(wrong, "\n")}")?
+    }
+    check(checked > 200, "only $checked names")?
+}

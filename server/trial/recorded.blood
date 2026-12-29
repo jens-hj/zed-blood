@@ -1,0 +1,26 @@
+/// What the compiler was recorded to say, in `recorded/fixes.json`. The tests use it without a compiler, and the trials
+/// ask a real one whether it is still true.
+namespace server.trial
+
+/// An error as `blood lsp` words it, with every fix we offer.
+@derive(std.Json)
+pub struct Recorded {
+    pub name: str
+    pub source: str
+    pub code: str
+    pub message: str
+    /// Which bytes of the source it is about.
+    pub s: u64
+    pub e: u64
+    pub fixes: Vec<RecordedFix>
+}
+
+@derive(std.Json)
+pub struct RecordedFix {
+    pub title: str
+    pub preferred: bool
+    pub compiles: bool
+    pub text: str
+}
+
+pub fn recorded() -> Vec<Recorded> needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, std.Malformed } { std.json.decode<Vec<Recorded>>(std.sys.Fs.read_text("recorded/fixes.json")?)? }

@@ -1,0 +1,110 @@
+/// Plays the part of the toolchain in the trials. It writes what it is told to the file that `BLOOD_LOG` names.
+namespace server.trial
+
+pub fn is_toolchain(command: str) -> bool { command == "lsp" || command == "lint" || command == "show" }
+
+/// What `blood ARGS` does. Gives the exit code.
+pub fn play_toolchain(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    match args[0] {
+        "lsp" => serve()?
+        "show" => {
+            let name = args[args.len() - 1].clone()
+            note("show $name")?
+            std.sys.Stdio.write_out("fn $name()\n\nAdds an item at the end.\n")?
+        }
+        _ => return lint(args)?
+    }
+    0
+}
+
+fn note(line: str) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(path) = std.sys.Env.var("BLOOD_LOG") else { return }
+    let file = std.sys.Fs.open(path, .Append)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, "$line\n")?
+}
+
+fn say(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out(server.framed(text))? }
+
+fn serve() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    note("start ${std.sys.Process.pid()}")?
+    let late = (try std.text.parse_u64(std.sys.Env.var("BLOOD_START_MS") ?? "0")).ok() ?? 0
+    let inbox = server.Inbox.new()
+    let into = std.bytes.Bytes.new()
+    loop {
+        if std.sys.Stdio.read_in(mut into)? == 0 { return }
+        inbox.push(into.view_of())
+        into.clear()
+        while inbox.next() is .Some(m) {
+            match m.method {
+                "initialize" => {
+                    std.sys.Clock.sleep(std.time.millis(late.to_i64()))
+                    say(server.answer(m.id, js("{'serverInfo':{'name':'stand-in','version':'9'},'capabilities':{'hoverProvider':true,'textDocumentSync':1}}")))?
+                }
+                "textDocument/hover" => say(server.answer(m.id, js("{'contents':'native hover'}")))?
+                // A question that takes for ever.
+                "trial/think" => note("thinks ${m.id}")?
+                "$/cancelRequest" => note("cancelled ${m.params}")?
+                "shutdown" => say(server.answer(m.id, "null"))?
+                "exit" => return
+                "textDocument/didOpen" | "textDocument/didChange" => heard(m)?
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Finds the word `bad` in a text.
+fn heard(m: server.Message) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    let doc = server.read_json(m.params)
+    let changes = server.json_raw_at(doc.root(), ["contentChanges"])
+    let text = server.json_str(doc.root(), ["textDocument", "text"])
+    if !changes.is_empty() {
+        let list = server.read_json(changes)
+        text = if list.root().at(0) is .Some(first) { server.json_str(first, ["text"]) } else { "" }
+    }
+    note("text ${server.json_text(text)}")?
+    if text.contains("CRASH") { std.sys.Process.exit(3) }
+    // Deaf to everything but a signal, like the real one in the middle of a large project.
+    let turns: u64 = 0
+    while text.contains("BUSY") { turns = turns.wrapping_add(1) }
+    let uri = server.json_raw_at(doc.root(), ["textDocument", "uri"])
+    let line: Option<u64> = std.text.lines(text).find_index { l => l.contains("bad") }
+    let found = if line is .Some(n) {
+        js("{'range':{'start':{'line':$n,'character':0},'end':{'line':$n,'character':3}},'severity':1,'code':'unbound_name','message':'rejected unbound_name: bad is not bound'}")
+    } else { "" }
+    say(server.notice("textDocument/publishDiagnostics", "{\"uri\":$uri,\"diagnostics\":[$found]}"))?
+}
+
+/// Finds an unused binding and a needless arena, and takes the arena away with `--fix`.
+fn lint(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let found: Vec<str> = []
+    let fixed = false
+    for path in args {
+        if path == "lint" || path.starts_with("--") { continue }
+        let text = std.sys.Fs.read_text(path) ?? ""
+        found.append_move(findings(text, server.json_text(path)))
+        let without = text.replace("provide { Arena } {", "{")
+        if args.any({ a => a == "--fix" }) && without != text {
+            std.sys.write_text(path, without)?
+            fixed = true
+        }
+    }
+    let report = js("{'count':${found.len()},'findings':[${std.text.join(found, ",")}],'diagnostics':[]}")
+    std.sys.Stdio.write_out(if fixed { js("{'ok':true,'lint':$report,'sites':1,'written':true}") } else { report })?
+    if found.is_empty() { 0 } else { 1 }
+}
+
+/// A span goes up to the end of the block, like those the real one prints. `file` is JSON.
+fn findings(text: str, file: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for (rule, start, end, more) in [
+        ("unused_local", "let unused", 0u64, "'severity':'warning','fixable':false,'message':'local binding `unused` is never read','suggestion':'remove the binding'"),
+        ("dead_provide_arena", "provide { Arena } {", 1, "'severity':'advice','fixable':true,'message':'dead `provide { Arena }`'"),
+    ] {
+        let .Ok(s) = try std.text.find(text, start) else { continue }
+        let e = (std.text.find_from(text, "}", s + start.len()) ?? text.len()) + end
+        out.push(js("{'rule':'$rule','def_name':'','site':{'kind':'expr','id':0},'span':{'file':$file,'byte_lo':$s,'byte_hi':$e},$more}"))
+    }
+    out
+}

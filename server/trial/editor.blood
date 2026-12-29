@@ -1,0 +1,235 @@
+/// An editor in front of the server, which runs as a process of its own.
+namespace server.trial
+
+const MS: u64 = 1_000_000
+
+/// What was not as it should be.
+pub struct Wrong { pub what: str }
+
+pub fn check(ok: bool, what: str) fails { Wrong } { if !ok { fail Wrong { what: "$what" } } }
+
+pub fn check_same(got: str, want: str) fails { Wrong } { if got != want { fail Wrong { what: "got\n$got\ninstead of\n$want" } } }
+
+/// JSON with ' for ".
+pub fn js(text: str) -> str { text.replace("'", "\"") }
+
+/// The programs to try, and how to start them.
+pub struct Programs {
+    pub server: str
+    pub blood: str
+    pub args: Vec<str> = []
+    pub env: Vec<(str, str)> = []
+}
+
+pub struct Editor {
+    pub process: std.sys.IoChild
+    pub dir: str
+    /// What the server said when it had started, and how many milliseconds that took.
+    pub hello: str = ""
+    pub took: u64 = 0
+    /// Every message of the server, except its answers.
+    pub seen: Vec<server.Message> = []
+    pub answers: Map<str, server.Message> = []
+    pub closed: bool = false
+    priv log: str
+    priv inbox: server.Inbox
+    priv asked: u64 = 0
+    priv version: u64 = 1
+}
+
+/// Writes files into a directory, with the directories they are in. `std.sys.write_text` would wait for the disk, each time.
+pub fn place(dir: str, files: [(str, str)]) needs { std.sys.Fs } fails { Wrong } {
+    for (name, text) in files {
+        let path = "$dir/$name"
+        let done = try {
+            std.sys.Fs.make_dir_all(server.dir_of(path))?
+            let file = std.sys.Fs.open(path, .Truncate)?
+            defer std.sys.Fs.close_quiet(move file)
+            std.sys.Fs.write_all(file, text)?
+        }
+        check(done.is_ok(), "cannot write $path")?
+    }
+}
+
+/// Starts the server on the files in `dir`, and opens the first of them.
+pub fn start(programs: Programs, dir: str, files: [(str, str)], options: str = "{}") -> Editor needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Wrong } {
+    let project = "$dir/project"
+    place(project, files)?
+    let log = "$dir/log"
+    place(dir, [("log", "")])?
+    let cmd = std.sys.command(programs.server)
+    std.sys.arg(mut cmd, "--blood")
+    std.sys.arg(mut cmd, programs.blood)
+    for a in programs.args { std.sys.arg(mut cmd, a) }
+    let own = [("BLOOD_LOG", log.clone()), ("PATH", "${server.dir_of(programs.blood)}${if std.os.target() is .Windows { ";" } else { ":" }}${std.sys.Env.var("PATH") ?? ""}")]
+    let env: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() { if name != "PATH" && name != "Path" && !name.starts_with("BLOOD_") { env.push("$name=$value") } }
+    for (name, value) in own { env.push("$name=$value") }
+    for (name, value) in programs.env { env.push("$name=$value") }
+    cmd.env = .Some(env)
+    let process = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { std.sys.IoError { .. } => fail Wrong { what: "cannot run ${programs.server}" } }
+    let e = Editor { process: move process, dir: project, log, inbox: server.Inbox.new() }
+    let began = std.sys.Clock.now()
+    let folder = server.json_text(server.uri_of(e.dir))
+    let hello = try e.ask("initialize", "{\"rootUri\":$folder,\"workspaceFolders\":[{\"uri\":$folder,\"name\":\"project\"}],\"initializationOptions\":$options,${js("'capabilities':{'textDocument':{'completion':{'completionItem':{'snippetSupport':true}}}}")}}")
+    match hello {
+        .Ok(text) => { e.hello = text }
+        .Err(error) => {
+            Editor.close(move e)
+            fail error
+        }
+    }
+    e.took = (std.sys.Clock.now() - began) / MS
+    e.tell("initialized", "{}")
+    let (name, text) = files[0]
+    e.open(name, text)
+    e
+}
+
+/// Ends the server, whatever it is doing.
+pub fn Editor.close(move e: Editor) needs { std.sys.Process } {
+    let Editor { process, .. } = move e
+    std.sys.IoChild.abort(move process)
+}
+
+pub fn Editor.uri(e: Editor, name: str) -> str { server.uri_of("${e.dir}/$name") }
+
+/// What the stand-in for the toolchain wrote down, by the first word of each line.
+pub fn Editor.heard(e: Editor, what: str) -> Vec<str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(e.log) ?? ""
+    ["${l[what.len() + 1..]}" for l in std.text.lines(text) if l.starts_with("$what ")]
+}
+
+fn Editor.send(mut e: Editor, text: str) {
+    match try e.process.write_all(server.framed(text)) {
+        .Ok(_) => {}
+        .Err(_) => { e.closed = true }
+    }
+}
+
+pub fn Editor.tell(mut e: Editor, method: str, params: str) { e.send(server.notice(method, params)) }
+
+pub fn Editor.open(mut e: Editor, name: str, text: str) {
+    e.tell("textDocument/didOpen", "{\"textDocument\":{\"uri\":${server.json_text(e.uri(name))},\"languageId\":\"blood\",\"version\":1,\"text\":${server.json_text(text)}}}")
+}
+
+/// Puts `text` in place of `width` characters.
+pub fn Editor.write(mut e: Editor, name: str, line: u64, at: u64, width: u64, text: str) {
+    let range = js("{'start':{'line':$line,'character':$at},'end':{'line':$line,'character':${at + width}}}")
+    e.change(name, "{\"range\":$range,\"text\":${server.json_text(text)}}")
+}
+
+pub fn Editor.replace(mut e: Editor, name: str, text: str) { e.change(name, "{\"text\":${server.json_text(text)}}") }
+
+fn Editor.change(mut e: Editor, name: str, change: str) {
+    e.version += 1
+    e.tell("textDocument/didChange", "{\"textDocument\":{\"uri\":${server.json_text(e.uri(name))},\"version\":${e.version}},\"contentChanges\":[$change]}")
+}
+
+/// Reads what the server says, for at most this long. Whether there was something.
+fn Editor.listen(mut e: Editor, ms: u64) -> bool {
+    let into = std.bytes.Bytes.new()
+    match try e.process.read_stdout_within(mut into, ms * MS) {
+        .Ok(n) => { e.closed = n == 0 }
+        .Err(error) => {
+            if !(error.kind is .TimedOut) { e.closed = true }
+            return false
+        }
+    }
+    e.inbox.push(into.view_of())
+    while e.inbox.next() is .Some(m) {
+        if m.method.is_empty() { e.answers.insert(m.id.clone(), m) } else {
+            if !m.id.is_empty() { e.send(server.answer(m.id, "null")) }
+            e.seen.push(m)
+        }
+    }
+    !e.closed
+}
+
+/// Listens for this long.
+pub fn Editor.rest(mut e: Editor, ms: u64) needs { std.sys.Clock } {
+    let until = std.sys.Clock.now() + ms * MS
+    while !e.closed && std.sys.Clock.now() < until { let _ = e.listen(std.num.max((until - std.sys.Clock.now()) / MS, 1)) }
+}
+
+/// The parameters of the first message that passes, which may have come already.
+pub fn Editor.wait(mut e: Editor, method: str, passes: str -> bool, seconds: u64 = 10) -> str needs { std.sys.Clock } fails { Wrong } {
+    let until = std.sys.Clock.now() + seconds * 1000 * MS
+    let at: u64 = 0
+    loop {
+        while at < e.seen.len() {
+            if e.seen[at].method == method && passes(e.seen[at].params) { return e.seen[at].params.clone() }
+            at += 1
+        }
+        if e.closed || std.sys.Clock.now() > until { fail Wrong { what: "no $method came of this kind" } }
+        let _ = e.listen(100)
+    }
+}
+
+/// Asks something. `answer` waits for what comes of it.
+pub fn Editor.question(mut e: Editor, method: str, params: str) -> str {
+    e.asked += 1
+    let id = "${e.asked}"
+    e.send(server.question(id, method, params))
+    id
+}
+
+pub fn Editor.answer(mut e: Editor, id: str) -> server.Message needs { std.sys.Clock } fails { Wrong } {
+    let until = std.sys.Clock.now() + 20_000 * MS
+    loop {
+        if e.answers.remove(id) is .Some(m) { return m }
+        if e.closed || std.sys.Clock.now() > until { fail Wrong { what: "question $id got no answer" } }
+        let _ = e.listen(100)
+    }
+}
+
+/// The answer to a question.
+pub fn Editor.ask(mut e: Editor, method: str, params: str) -> str needs { std.sys.Clock } fails { Wrong } {
+    let id = e.question(method, params)
+    let m = e.answer(id)?
+    check(m.error.is_empty(), "$method: ${m.error}")?
+    m.result
+}
+
+/// The error a question leads to.
+pub fn Editor.refused(mut e: Editor, method: str, params: str) -> str needs { std.sys.Clock } fails { Wrong } {
+    let id = e.question(method, params)
+    let m = e.answer(id)?
+    check(!m.error.is_empty(), "$method: ${m.result}")?
+    m.error
+}
+
+/// Parameters about a place in a file, and more of them.
+pub fn Editor.at(e: Editor, name: str, line: u64, character: u64, more: str = "") -> str {
+    "{\"textDocument\":{\"uri\":${server.json_text(e.uri(name))}},\"position\":{\"line\":$line,\"character\":$character}${js(more)}}"
+}
+
+/// The codes of a file's diagnostics with the lines they are on, once there are this many.
+pub fn Editor.problems(mut e: Editor, name: str, count: u64) -> str needs { std.sys.Clock } fails { Wrong } {
+    let uri = e.uri(name)
+    let params = e.wait("textDocument/publishDiagnostics") { p =>
+        let doc = server.read_json(p)
+        server.json_str(doc.root(), ["uri"]) == uri && codes(doc.root()).len() == count
+    }?
+    let doc = server.read_json(params)
+    let found = codes(doc.root())
+    found.sort()
+    std.text.join(found, ", ")
+}
+
+fn codes(root: std.json.DocNode) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    let .Some(list) = root.get("diagnostics") else { return out }
+    while list.at(i) is .Some(d) {
+        out.push("${server.json_str(d, ["code"])} ${server.json_raw_at(d, ["range", "start", "line"])}:${server.json_raw_at(d, ["range", "start", "character"])}")
+        i += 1
+    }
+    out
+}
+
+/// Sends a signal to a process, which may be gone.
+pub fn signal(pid: u64, number: i32) needs { std.sys.Process } { match try std.sys.Process.kill(pid, number) { .Ok(_) | .Err(_) => {} } }
+
+/// Whether a process is there.
+pub fn is_alive(pid: u64) -> bool needs { std.sys.Process } { (try std.sys.Process.kill(pid, 0)).is_ok() }

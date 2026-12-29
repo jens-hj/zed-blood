@@ -1,35 +1,13 @@
 /// Quick fixes, and what is offered where nothing is wrong.
 namespace server.project_tests
 
-/// An error as `blood lsp` words it, with every fix we offer. `server.real` compiles those that say so.
-@derive(std.Json)
-pub struct Recorded {
-    pub name: str
-    pub source: str
-    pub code: str
-    pub message: str
-    pub s: u64
-    pub e: u64
-    pub fixes: Vec<RecordedFix>
-}
-
-@derive(std.Json)
-pub struct RecordedFix {
-    pub title: str
-    pub preferred: bool
-    pub compiles: bool
-    pub text: str
-}
-
-pub fn recorded() -> Vec<Recorded> needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, std.Malformed } { std.json.decode<Vec<Recorded>>(std.sys.Fs.read_text("recorded/fixes.json")?)? }
-
 fn Project.actions(p: Project, problems: [server.Problem]) -> Vec<server.Action> { server.code_actions(p.ws, p.file, p.at, p.at, problems) }
 
 fn Project.apply(p: Project, a: server.Action) -> str { server.apply_edits(p.text(), a.edits.clone()) }
 
 test "fixes what the compiler was recorded to say" {
     provide { std.sys.Host } {
-        let all = recorded()?
+        let all = server.trial.recorded()?
         assert all.len() > 50
         for r in all {
             let p = only(r.source)

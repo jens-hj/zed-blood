@@ -23,8 +23,8 @@ const SERVER: &[(&str, &str)] = &[
     ("files.mjs", include_str!("../server/files.mjs")),
     ("format.mjs", include_str!("../server/format.mjs")),
     ("hints.mjs", include_str!("../server/hints.mjs")),
-    ("infer.mjs", include_str!("../server/infer.mjs")),
     ("indexer.mjs", include_str!("../server/indexer.mjs")),
+    ("infer.mjs", include_str!("../server/infer.mjs")),
     ("lexer.mjs", include_str!("../server/lexer.mjs")),
     ("library.mjs", include_str!("../server/library.mjs")),
     ("lint.mjs", include_str!("../server/lint.mjs")),
@@ -111,7 +111,12 @@ impl zed::Extension for Blood {
             });
         }
         let node = zed::node_binary_path().or_else(|error| worktree.which("node").ok_or(error))?;
-        let mut args = vec![install_server()?, "--blood".into(), blood, "--".into()];
+        let mut args = Vec::new();
+        // Enough for the largest project we know. The server stops reading files before it runs out.
+        if !limits_memory(&environment) {
+            args.push("--max-old-space-size=1024".into());
+        }
+        args.extend([install_server()?, "--blood".into(), blood, "--".into()]);
         args.extend(arguments);
         Ok(zed::Command {
             command: node,
@@ -199,6 +204,13 @@ impl zed::Extension for Blood {
     }
 }
 
+/// Whether the user has set how much memory Node may use, which an argument of ours would overrule.
+fn limits_memory(environment: &[(String, String)]) -> bool {
+    environment.iter().any(|(key, value)| {
+        key == "NODE_OPTIONS" && value.replace('_', "-").contains("--max-old-space-size")
+    })
+}
+
 /// A boolean in the user's `lsp.blood.settings`.
 fn flag(settings: Option<&Value>, key: &str) -> Option<bool> {
     settings?.get(key)?.as_bool()
@@ -220,5 +232,16 @@ mod tests {
         files.sort();
         let installed: Vec<_> = SERVER.iter().map(|(name, _)| *name).collect();
         assert_eq!(installed, files);
+    }
+
+    #[test]
+    fn leaves_a_memory_limit_of_the_users_own_alone() {
+        let with = |value: &str| vec![("NODE_OPTIONS".to_string(), value.to_string())];
+        assert!(limits_memory(&with(
+            "--no-warnings --max-old-space-size=4096"
+        )));
+        assert!(limits_memory(&with("--max_old_space_size=4096")));
+        assert!(!limits_memory(&with("--no-warnings")));
+        assert!(!limits_memory(&[]));
     }
 }

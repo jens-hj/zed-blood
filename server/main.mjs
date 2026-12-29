@@ -208,6 +208,21 @@ function pinned({ root, toolchain }) {
 const early = new WeakSet()
 function finished(c) {
   if (early.delete(c)) refreshHints()
+  if (!c.unread || large) return
+  large = true
+  editor.notify('window/showMessage', { type: 2, message: `${path.basename(c.root)} is too large to index whole: ${counted(c)} files are read. References may be incomplete, and most renames are refused.` })
+}
+let large = false
+
+/** "3,120 of 6,561", of the files of a program. */
+const counted = c => [c.total - c.left, c.total].map(n => n.toLocaleString('en')).join(' of ')
+
+/** Why a use of `name`, or something else called `to`, could be in a file we have not read. */
+function unseen(ws, name, to) {
+  if (ws.busy) return `Still indexing (${counted(ws)} files). Try again in a moment.`
+  if (ws.unread) return `Only ${counted(ws)} files are indexed, so a use could be missed`
+  const p = [...ws.skipped].find(p => [name, to].some(n => readText(p)?.includes(n)))
+  return p && `${path.basename(p)} is too large to index, and \`${name}\` may be used there`
 }
 
 const refreshHints = () => client.workspace?.inlayHint?.refreshSupport && editor.request('workspace/inlayHint/refresh')
@@ -507,13 +522,8 @@ const HANDLERS = {
     if (here?.ws.busy && !nav.inOneFile(sym)) {
       here = await whole(params)
       sym = here && symbolAt(here.ws, here.file, here.offset)
-      // A use in a file we have not read would keep the old name.
-      if (here?.ws.busy) {
-        const [done, total] = [here.ws.total - here.ws.left, here.ws.total].map(n => n.toLocaleString('en'))
-        throw fail(`Still indexing (${done} of ${total} files). Try again in a moment.`)
-      }
     }
-    const refusal = nav.renamable(sym)
+    const refusal = nav.renamable(sym) || (!nav.inOneFile(sym) && unseen(here.ws, sym.name, params.newName))
     if (refusal) throw fail(refusal)
     const found = await settle(here.ws, sym, nav.references(here.ws, here.file, sym))
     const { edits, error } = nav.rename(here.ws, here.file, sym, params.newName, found)

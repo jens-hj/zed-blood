@@ -6,7 +6,7 @@ import { skillDir } from './native.mjs'
 import { parse } from './syntax.mjs'
 import { list, sources, Workspace } from './workspace.mjs'
 
-const MAX_FILES = 8000
+const MAX_FILES = 20_000
 /** How far below an opened folder to look for programs: levels, and directories in all. */
 const DEEP = 3
 const MANY = 2000
@@ -95,12 +95,13 @@ export class Checkout extends Workspace {
   toolchain = ''
   /** What the editor has open. */
   opened = new Set()
-  /** @type {'loading' | 'complete'} */
-  state = 'loading'
+  busy = true
   /** Files to read, the last one first, or null until we know them. `far` of them are in other packages than what is open. */
   todo = null
   far = 0
   total = 0
+  /** Files we gave up on, for there are too many. */
+  unread = 0
   /** Resolves when the packages of the open files have been read, */
   nearby = later()
   /** and when everything has. */
@@ -116,13 +117,19 @@ export class Checkout extends Workspace {
     return this.saved
   }
 
-  get busy() {
-    return this.state === 'loading'
+  /** @returns {'loading' | 'complete' | 'partial'} */
+  get state() {
+    return this.busy ? 'loading' : this.unread || this.skipped.size ? 'partial' : 'complete'
+  }
+
+  /** Whether what is read next lies in the package of an open file. */
+  get urgent() {
+    return !this.todo || this.todo.length > this.far
   }
 
   /** How many files are still to be read. */
   get left() {
-    return this.todo?.length ?? (this.busy ? this.total : 0)
+    return this.todo?.length ?? (this.busy ? this.total : this.unread)
   }
 
   /** Reads everything at once. */
@@ -149,12 +156,17 @@ export class Checkout extends Workspace {
     this.surveyed(this)
     for (const [p, f] of this.files) if (!f.open && !paths.has(p)) this.remove(p)
     this.total = paths.size
-    this.todo = [...paths].slice(0, MAX_FILES)
+    this.todo = [...paths]
     this.#sort()
+    this.unread = Math.max(this.todo.length - MAX_FILES, 0)
+    this.todo.splice(0, this.unread)
+    this.far = Math.max(this.far - this.unread, 0)
   }
 
+  /** That is all, whether or not there is more. */
   finish() {
-    this.state = 'complete'
+    this.unread += this.todo?.length ?? 0
+    this.busy = false
     this.todo = null
     this.nearby.resolve()
     this.done.resolve()
@@ -164,8 +176,9 @@ export class Checkout extends Workspace {
   again() {
     this.turn = {}
     this.todo = null
+    this.unread = 0
     if (this.busy) return
-    this.state = 'loading'
+    this.busy = true
     this.nearby = later()
     this.done = later()
   }

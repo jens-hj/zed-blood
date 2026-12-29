@@ -16,6 +16,8 @@ export class Workspace {
   parse = parse
   /** Files that could not be parsed, each mentioned once. */
   broken = new Set()
+  /** Files too large to read. */
+  skipped = new Set()
 
   constructor({ log = () => {} } = {}) {
     this.log = log
@@ -36,7 +38,8 @@ export class Workspace {
     if (this.files.get(p)?.open) return
     try {
       const stat = await fs.promises.stat(p)
-      if (stat.size > MAX_BYTES) return
+      if (stat.size > MAX_BYTES) return void this.skipped.add(p)
+      this.skipped.delete(p)
       const text = await fs.promises.readFile(p, 'utf8')
       if (!this.files.get(p)?.open) this.set(p, text, false, stat)
     } catch {
@@ -122,6 +125,7 @@ export class Workspace {
   }
 
   remove(p) {
+    this.skipped.delete(p)
     if (this.files.has(p)) this.put(p, null)
   }
 

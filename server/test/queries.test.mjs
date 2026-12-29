@@ -35,3 +35,56 @@ test('the outline shows a namespace as one name', { skip }, () => {
   const items = matches('outline.scm', 'namespace shop.tools\n\npub fn main() {}\n')
   assert.deepEqual(items.map(i => i.names.name), ['shop.tools', 'main'])
 })
+
+/** The run buttons of a file as Zed shows them: one a row, and of several matches the last. */
+function buttons(source) {
+  const tags = [...fs.readFileSync(path.join(languages, 'runnables.scm'), 'utf8').matchAll(/\(#set! tag ([\w-]+)\)/g)].map(m => m[1])
+  const rows = {}
+  for (const { pattern, names, rows: at } of matches('runnables.scm', source)) rows[at.run] = [tags[pattern], names.blood_ns, names.blood_test ?? names.blood_bench].filter(Boolean)
+  return rows
+}
+
+test('a run button names the item it stands beside', { skip }, () => {
+  assert.deepEqual(buttons(`namespace shop
+
+pub fn main() {}
+test "adds" {}
+
+namespace shop.tools
+fn main() {}
+test "a, b: (c).d" {}
+prop "holds" (n: u64) {}
+pub fn bench_x(mut b: std.perf.Bencher) -> u64 { 1 }
+fn helper() {}
+`), {
+    2: ['blood-main', 'shop'],
+    3: ['blood-test', 'shop', 'adds'],
+    6: ['blood-main', 'shop.tools'],
+    7: ['blood-test', 'shop.tools', 'a, b: (c).d'],
+    8: ['blood-prop', 'shop.tools', 'holds'],
+    9: ['blood-bench', 'shop.tools', 'bench_x']
+  })
+})
+
+test('a file without a namespace runs by its name', { skip }, () => {
+  assert.deepEqual(buttons('fn main() {}\ntest "adds" {}\nprop "holds" (n: u64) {}\npub fn bench_x(mut b: std.perf.Bencher) -> u64 { 1 }\n'), {
+    0: ['blood-script'],
+    1: ['blood-test-file'],
+    2: ['blood-test-file'],
+    3: ['blood-bench-file']
+  })
+})
+
+test('only plain text gets into a shell command', { skip }, () => {
+  const titles = ['$(touch x)', '`touch x`', 'a\\"b', 'a \\$HOME', 'two\nlines', 'a \u201d; touch x; \u201c']
+  assert.deepEqual(buttons(`namespace shop\n${titles.map(t => `test "${t}" {}\nprop "${t}" (n: u64) {}\n`).join('')}`),
+    Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 13, 14].map(row => [row, ['blood-test-file']])))
+  // The grammar allows a comment inside a namespace's name.
+  assert.deepEqual(buttons('namespace shop // $(touch x)\n  .tools\nfn main() {}\ntest "adds" {}\nprop "holds" (n: u64) {}\npub fn bench_x(mut b: std.perf.Bencher) -> u64 { 1 }\n'), {
+    2: ['blood-script'],
+    3: ['blood-test-file'],
+    4: ['blood-test-file'],
+    5: ['blood-bench-file']
+  })
+  assert.deepEqual(buttons('namespace shop.r#type\nfn main() {}\n'), { 1: ['blood-main', 'shop.r#type'] })
+})

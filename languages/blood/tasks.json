@@ -1,36 +1,50 @@
 [
   {
-    "label": "blood run",
+    "label": "blood run $ZED_CUSTOM_blood_ns.main",
     "command": "blood",
-    "args": ["run"],
+    "args": ["run", "$ZED_CUSTOM_blood_ns.main"],
     "cwd": "$ZED_DIRNAME",
     "tags": ["blood-main"]
   },
   {
-    "label": "blood run --release",
+    "label": "blood run --release $ZED_CUSTOM_blood_ns.main",
     "command": "blood",
-    "args": ["run", "--release"],
+    "args": ["run", "--release", "$ZED_CUSTOM_blood_ns.main"],
     "cwd": "$ZED_DIRNAME",
     "tags": ["blood-main"]
   },
   {
-    "label": "blood test \"$ZED_CUSTOM_blood_test\"",
+    "label": "blood profile $ZED_CUSTOM_blood_ns.main",
     "command": "blood",
-    "args": ["test", "$$ZED_FILENAME", "-k", "\"$ZED_CUSTOM_blood_test\"", "--exact"],
+    "args": ["profile", "$ZED_CUSTOM_blood_ns.main"],
+    "cwd": "$ZED_DIRNAME",
+    "tags": ["blood-main"]
+  },
+  {
+    "label": "blood run $ZED_FILENAME",
+    "command": "blood",
+    "args": ["run", "$$ZED_FILENAME"],
+    "cwd": "$ZED_DIRNAME",
+    "tags": ["blood-main", "blood-script"]
+  },
+  {
+    "label": "blood test \"$ZED_CUSTOM_blood_ns.$ZED_CUSTOM_blood_test\"",
+    "command": "blood",
+    "args": ["test", "\"$ZED_CUSTOM_blood_ns.$ZED_CUSTOM_blood_test\""],
     "cwd": "$ZED_DIRNAME",
     "tags": ["blood-test", "blood-prop"]
   },
   {
-    "label": "blood test --release \"$ZED_CUSTOM_blood_test\"",
+    "label": "blood test --release \"$ZED_CUSTOM_blood_ns.$ZED_CUSTOM_blood_test\"",
     "command": "blood",
-    "args": ["test", "$$ZED_FILENAME", "-k", "\"$ZED_CUSTOM_blood_test\"", "--exact", "--release"],
+    "args": ["test", "--release", "\"$ZED_CUSTOM_blood_ns.$ZED_CUSTOM_blood_test\""],
     "cwd": "$ZED_DIRNAME",
-    "tags": ["blood-test"]
+    "tags": ["blood-test", "blood-prop"]
   },
   {
-    "label": "blood fuzz \"$ZED_CUSTOM_blood_test\"",
+    "label": "blood test --fuzz 30s \"$ZED_CUSTOM_blood_ns.$ZED_CUSTOM_blood_test\"",
     "command": "blood",
-    "args": ["test", "$$ZED_FILENAME", "-k", "\"$ZED_CUSTOM_blood_test\"", "--exact", "--fuzz", "30s"],
+    "args": ["test", "--fuzz", "30s", "\"$ZED_CUSTOM_blood_ns.$ZED_CUSTOM_blood_test\""],
     "cwd": "$ZED_DIRNAME",
     "tags": ["blood-prop"]
   },
@@ -41,22 +55,27 @@
     "cwd": "$ZED_DIRNAME",
     "tags": ["blood-test-file"]
   },
+  {
+    "label": "blood bench $ZED_CUSTOM_blood_ns.$ZED_CUSTOM_blood_bench",
+    "command": "blood",
+    "args": ["bench", "$ZED_CUSTOM_blood_ns.$ZED_CUSTOM_blood_bench"],
+    "cwd": "$ZED_DIRNAME",
+    "tags": ["blood-bench"]
+  },
+  {
+    "label": "blood bench $ZED_FILENAME",
+    "command": "blood",
+    "args": ["bench", "$$ZED_FILENAME"],
+    "cwd": "$ZED_DIRNAME",
+    "tags": ["blood-bench-file"]
+  },
   { "label": "blood test", "command": "blood", "args": ["test"], "cwd": "$ZED_WORKTREE_ROOT" },
   { "label": "blood test --failed", "command": "blood", "args": ["test", "--failed"], "cwd": "$ZED_WORKTREE_ROOT" },
   { "label": "blood check", "command": "blood", "args": ["check"], "cwd": "$ZED_WORKTREE_ROOT" },
   { "label": "blood lint", "command": "blood", "args": ["lint"], "cwd": "$ZED_WORKTREE_ROOT" },
   { "label": "blood lint --fix $ZED_FILENAME", "command": "blood", "args": ["lint", "--fix", "$$ZED_FILENAME"], "cwd": "$ZED_DIRNAME" },
   { "label": "blood build", "command": "blood", "args": ["build", "--release"], "cwd": "$ZED_DIRNAME" },
-  { "label": "blood bench $ZED_FILENAME", "command": "blood", "args": ["bench", "$$ZED_FILENAME"], "cwd": "$ZED_DIRNAME" },
-  {
-    "label": "blood bench $ZED_CUSTOM_blood_bench",
-    "command": "blood",
-    "args": ["bench", "$$ZED_FILENAME", "-k", "$ZED_CUSTOM_blood_bench"],
-    "cwd": "$ZED_DIRNAME",
-    "tags": ["blood-bench"]
-  },
-  { "label": "blood profile $ZED_SELECTED_TEXT", "command": "blood", "args": ["profile", "$$ZED_SELECTED_TEXT"], "cwd": "$ZED_DIRNAME" },
-  { "label": "blood show $ZED_SELECTED_TEXT", "command": "blood", "args": ["show", "--docs", "$$ZED_SELECTED_TEXT"], "cwd": "$ZED_DIRNAME" },
-  { "label": "blood show --callers $ZED_SELECTED_TEXT", "command": "blood", "args": ["show", "--callers", "$$ZED_SELECTED_TEXT"], "cwd": "$ZED_DIRNAME" },
+  { "label": "blood show $ZED_SELECTED_TEXT (full name when several match)", "command": "blood", "args": ["show", "--docs", "$$ZED_SELECTED_TEXT"], "cwd": "$ZED_DIRNAME" },
+  { "label": "blood show --callers $ZED_SELECTED_TEXT (full name when several match)", "command": "blood", "args": ["show", "--callers", "$$ZED_SELECTED_TEXT"], "cwd": "$ZED_DIRNAME" },
   { "label": "blood guide", "command": "blood", "args": ["guide"], "cwd": "$ZED_WORKTREE_ROOT" }
 ]

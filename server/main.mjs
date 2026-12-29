@@ -99,10 +99,10 @@ const pathOf = uri => {
 const uriOf = p => docs.get(p)?.uri ?? pathToFileURL(p).href
 
 const cache = new WeakMap()
-/** Line table of an indexed file. */
-function lines(file) {
-  if (!cache.has(file)) cache.set(file, new Lines(file.text))
-  return cache.get(file)
+/** Line table of an indexed file, which goes when its text does. */
+function lines({ content }) {
+  if (!cache.has(content)) cache.set(content, new Lines(content.text))
+  return cache.get(content)
 }
 const location = ({ path: p, s, e }) => {
   const f = checkouts.file(p)

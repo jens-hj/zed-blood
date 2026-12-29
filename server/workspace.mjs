@@ -1,6 +1,7 @@
 // The source index: the files of one program, plus the toolchain's signature lists.
 import fs from 'node:fs'
 import path from 'node:path'
+import { SourceFile } from './files.mjs'
 import { code, lex } from './lexer.mjs'
 import { signatures } from './library.mjs'
 import { parse, show } from './syntax.mjs'
@@ -18,7 +19,7 @@ export class Workspace {
 
   constructor({ log = () => {} } = {}) {
     this.log = log
-    /** @type {Map<string, ReturnType<typeof parse> & {path: string, open: boolean}>} */
+    /** @type {Map<string, SourceFile>} */
     this.files = new Map()
     this.library = []
     this.index = new Tables((t, from) => this.head(t, from), (name, d) => this.resolveFrom(name, d))
@@ -37,32 +38,59 @@ export class Workspace {
       const stat = await fs.promises.stat(p)
       if (stat.size > MAX_BYTES) return
       const text = await fs.promises.readFile(p, 'utf8')
-      if (!this.files.get(p)?.open) this.set(p, text, false)
+      if (!this.files.get(p)?.open) this.set(p, text, false, stat)
     } catch {
       if (!this.files.get(p)?.open) this.remove(p)
     }
   }
 
-  set(p, text, open) {
+  /** Takes the text of a file. With `stat`, what is on disk is the same, and the text need not be kept. */
+  set(p, text, open, stat) {
+    this.put(p, this.record(p, text, open, stat))
+  }
+
+  record(p, text, open, stat) {
     const parsed = this.parsed(p, text)
     for (const d of parsed.decls) d.file = p
     const derived = parsed.decls.flatMap(d => (d.kind === 'struct' && d.derives.includes('sql.Table') ? tableFunctions(d) : []))
-    this.put(p, Object.assign(parsed, { path: p, open, derived }))
+    return new SourceFile(p, parsed, { derived, open, stat, renew: this.renew })
+  }
+
+  /** A closed file changed, and nobody told us. Whoever holds on to it finds it as it is now. */
+  renew = file => {
+    let stat = { size: -1, mtimeMs: -1 }
+    let text = ''
+    try {
+      stat = fs.statSync(file.path)
+      text = fs.readFileSync(file.path, 'utf8')
+    } catch {}
+    const known = this.files.get(file.path) === file
+    if (known) this.#leave(file)
+    const { decls, derived, manifest } = this.record(file.path, text, false, stat)
+    Object.assign(file, { decls, derived, manifest, stat })
+    if (known) this.#enter(file)
   }
 
   /** Puts a parsed file in the place of what was there, or nothing. */
   put(p, file) {
     const old = this.files.get(p)
-    if (old) {
-      this.index.unlink(old.derived)
-      this.index.unlink(old.decls)
-    }
+    if (old) this.#leave(old)
     if (file) {
       this.files.set(p, file)
-      this.index.link(file.decls)
-      this.index.link(file.derived)
+      this.#enter(file)
     } else this.files.delete(p)
-    if (old?.manifest || file?.manifest) this.found = null
+  }
+
+  #enter(file) {
+    this.index.link(file.decls)
+    this.index.link(file.derived)
+    if (file.manifest) this.found = null
+  }
+
+  #leave(file) {
+    this.index.unlink(file.derived)
+    this.index.unlink(file.decls)
+    if (file.manifest) this.found = null
   }
 
   /** What `look` sees with other texts in some files, which then get their own back. */

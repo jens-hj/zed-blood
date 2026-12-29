@@ -1035,5 +1035,6 @@ export function shortName(q) {
 
 /** The file as seen from inside one of its strings, so `${x.` completes like code. `d.body` does not index these tokens. */
 export function holeFile(file, tokens) {
-  return { ...file, ts: code(tokens), hole: true }
+  const content = { text: file.text, all: file.all, ts: code(tokens) }
+  return Object.create(file, { content: { value: content }, hole: { value: true } })
 }

@@ -98,6 +98,19 @@ fn code_inside_a_string_is_marked_as_code() {
     };
     let code: Vec<_> = all.iter().filter_map(|m| m.text("embedded")).collect();
     assert_eq!(code, ["${o.total}"]);
+    // The last pattern for a node counts, so nothing may overrule the colour of either end.
+    for end in ["${", "}"] {
+        let last = all
+            .iter()
+            .flat_map(|m| m.captures.iter().map(move |c| (m.pattern, c)))
+            .filter(|(_, (_, (row, text)))| *row == 1 && text == end)
+            .max_by_key(|(pattern, _)| *pattern);
+        assert_eq!(
+            last.map(|(_, (name, _))| name.as_str()),
+            Some("punctuation.special"),
+            "{end}"
+        );
+    }
 }
 
 #[test]

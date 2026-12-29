@@ -13,7 +13,7 @@
 (string_dollar) @string.escape
 (interpolation_name) @variable.special
 ; What a theme has no colour for would otherwise look like the string around it.
-(interpolation_expression "${" @punctuation.special "}" @punctuation.special) @embedded
+(interpolation_expression) @embedded
 (tagged_string tag: (primary (path (path_segment [(identifier) (raw_identifier)] @function.call))))
 (tagged_string tag: (member_expr property: (identifier) @function.call))
 (char) @string
@@ -218,3 +218,5 @@
 ;;; Punctuation
 ["(" ")" "[" "]" "{" "}"] @punctuation.bracket
 ["," ";" ":" "::" "."] @punctuation.delimiter
+; After the brackets, since the last rule for a node counts.
+(interpolation_expression ["${" "}"] @punctuation.special)

@@ -172,19 +172,27 @@ export class Workspace {
     return this.index
   }
 
-  /** Finds what the dotted `name` means inside namespace `ns`. */
+  /** What the dotted `name` means inside namespace `ns`: something of `ns` itself, a full path, or a prelude name. */
   resolve(name, ns = '') {
     const { byQ } = this.tables()
     name = name.replaceAll('r#', '')
-    for (let scope = ns; scope; scope = scope.slice(0, Math.max(scope.lastIndexOf('.'), 0))) {
-      const d = byQ.get(`${scope}.${name}`)
-      if (d) return d
-    }
+    const own = ns && byQ.get(`${ns}.${name}`)
+    if (own) return own
     const direct = byQ.get(name)
     if (direct) return direct
     const dot = name.indexOf('.')
     const full = PRELUDE.get(dot < 0 ? name : name.slice(0, dot))
     return (full && byQ.get(dot < 0 ? full : full + name.slice(dot))) ?? null
+  }
+
+  /** The same for a declaration's own signature. A library item says who owns it, not which part of that is its namespace. */
+  resolveFrom(name, d) {
+    if (!d?.std) return this.resolve(name, d?.ns)
+    for (let scope = d.owner; scope; scope = scope.slice(0, Math.max(scope.lastIndexOf('.'), 0))) {
+      const x = this.tables().byQ.get(`${scope}.${name.replaceAll('r#', '')}`)
+      if (x) return x
+    }
+    return this.resolve(name)
   }
 
   isNamespace(name) {
@@ -197,7 +205,7 @@ export class Workspace {
     if (t.slice !== undefined) return '[]'
     if (!t.p) return ''
     if (/^([ui](8|16|32|64)|f(16|32|64)|bool|str|buf)$/.test(t.p)) return t.p
-    const d = this.resolve(t.p, from?.std ? from.owner : from?.ns)
+    const d = this.resolveFrom(t.p, from)
     return d?.q ?? t.p
   }
 
@@ -230,12 +238,12 @@ export class Workspace {
     } else for (const d of byOwner.get(head) ?? []) if (takesSelf(d)) add(d)
     if (/^[uif]\d+$/.test(head)) fromModule(`std.${head}`, p => p?.p === head)
     for (const imp of implsOf.get(head) ?? []) {
-      const trait = this.resolve(imp.trait, imp.std ? imp.owner : imp.ns)
+      const trait = this.resolveFrom(imp.trait, imp)
       if (trait) for (const d of byOwner.get(trait.q) ?? []) if (takesSelf(d)) add(d)
     }
     const type = byQ.get(head)
     for (const name of type?.derives ?? []) {
-      const trait = this.resolve(name, type.ns)
+      const trait = this.resolveFrom(name, type)
       if (trait?.kind === 'trait') for (const d of byOwner.get(trait.q) ?? []) if (takesSelf(d)) add(d)
     }
     // `Vec`, arrays and `buf` lend themselves as slices.

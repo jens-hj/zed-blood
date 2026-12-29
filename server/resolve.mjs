@@ -235,13 +235,11 @@ export function enums(ws) {
   return t.enums
 }
 
-/** Every namespace `path` can name inside `ns`: `ui` in `app.ui` is both `app.ui` and the package `ui`. */
+/** Every namespace `path` can name inside `ns`: `ui` in `app` is both `app.ui` and the package `ui`. */
 export function namespacesOf(ws, path, ns) {
   path = path.replaceAll('r#', '')
   const out = []
-  for (let scope = ns; scope; scope = scope.slice(0, Math.max(scope.lastIndexOf('.'), 0))) {
-    if (ws.isNamespace(`${scope}.${path}`)) out.push(`${scope}.${path}`)
-  }
+  if (ns && ws.isNamespace(`${ns}.${path}`)) out.push(`${ns}.${path}`)
   if (ws.isNamespace(path) && !out.includes(path)) out.push(path)
   return out
 }
@@ -362,7 +360,7 @@ export function canonical(ws, d) {
   const parent = d.parent
   if (!ws || !parent || (parent.kind !== 'impl' && parent.kind !== 'layer')) return d
   for (const name of parent.kind === 'impl' ? [parent.trait] : parent.services) {
-    const owner = ws.resolve(name, parent.ns)
+    const owner = ws.resolveFrom(name, parent)
     const op = owner ? ws.tables().byQ.get(`${owner.q}.${d.short}`) : null
     if (op) return op
   }

@@ -178,6 +178,12 @@ export const KEYWORDS = new Set(
     'ensures where from as').split(' '),
 )
 
+/** Words a path cannot start with unless they are written `r#word`. After a dot they are names like any other. */
+export const RESERVED = new Set(
+  ('namespace priv struct enum const fn let mut move if else match loop while for break continue return fail try provide ' +
+    'defer errdefer assert true false Self requires ensures test').split(' '),
+)
+
 const OPEN = { '(': ')', '[': ']', '{': '}' }
 /** Records on each opening bracket the index just past its partner, so nobody has to count again. */
 export function pair(ts) {

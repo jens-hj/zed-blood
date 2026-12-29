@@ -407,8 +407,8 @@ export class Infer {
 
   typeDecl(t, from) {
     if (!t?.p) return null
-    let d = this.ws.resolve(t.p, from?.std ? from.owner : from?.ns)
-    for (let n = 0; d?.kind === 'type' && d.type?.p && n < 5; n++) d = this.ws.resolve(d.type.p, d.std ? d.owner : d.ns)
+    let d = this.ws.resolveFrom(t.p, from)
+    for (let n = 0; d?.kind === 'type' && d.type?.p && n < 5; n++) d = this.ws.resolveFrom(d.type.p, d)
     return d && (d.kind === 'struct' || d.kind === 'enum' || d.kind === 'service' || d.kind === 'trait') ? d : null
   }
 
@@ -452,7 +452,7 @@ export class Infer {
     }
     if (decl?.tparams.some(tp => tp.name === t.p)) return null
     const a = (t.a ?? []).map(x => this.subst(x, sub, decl))
-    const target = decl ? this.ws.resolve(t.p, decl.std ? decl.owner : decl.ns) : null
+    const target = decl ? this.ws.resolveFrom(t.p, decl) : null
     return { p: target ? shortName(target.q) : t.p, a, mode: t.mode }
   }
 
@@ -693,7 +693,7 @@ export class Infer {
   failure(callee) {
     const d = callee?.decl
     if (!d?.fails?.length) return false
-    return d.fails.every(e => /^[A-Z]\d?$/.test(e) && !this.ws.resolve(e, d.ns)) ? 'maybe' : true
+    return d.fails.every(e => /^[A-Z]\d?$/.test(e) && !this.ws.resolveFrom(e, d)) ? 'maybe' : true
   }
 
   /** `try f()` is a `Result` of what `f` gives and the one error it fails with. */

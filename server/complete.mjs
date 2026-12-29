@@ -1,4 +1,4 @@
-import { KEYWORDS, skip } from './lexer.mjs'
+import { KEYWORDS, RESERVED, skip } from './lexer.mjs'
 import { argIndex, callAt, enclosing, enums, expected, literalAt, namespacesOf, Point, subjectOf } from './resolve.mjs'
 import { block, paramText, signature, typeText } from './render.mjs'
 import { PRELUDE } from './workspace.mjs'
@@ -259,7 +259,7 @@ function members(p, start, i, list) {
       if (d?.kind === 'enum') variants(d, list, '', '0')
       for (const m of d ? ws.methods({ p: q, a: [] }) : []) if (!ws.tables().children.get(q)?.has(m.short)) fnItem(m, list, { sort: '6' })
       for (const [name, c] of ws.tables().children.get(q) ?? []) {
-        if (!visible(c, cx.ns)) continue
+        if (!visible(c, cx.ns) || (c && !d && ws.resolve(`${path}.${name}`, cx.ns) !== c)) continue
         if (c) declItem(c, list, { sort: d && /^(new|from|with|open)/.test(name) ? '1' : undefined })
         else list.add({ label: name, kind: KIND.namespace, sort: '4' })
       }
@@ -326,23 +326,24 @@ function failures(ws) {
   if (!t.failures) {
     t.failures = new Set()
     for (const d of t.byQ.values()) for (const e of d.fails ?? []) {
-      const r = ws.resolve(e, d.std ? d.owner : d.ns)
+      const r = ws.resolveFrom(e, d)
       if (r) t.failures.add(r.q)
     }
   }
   return t.failures
 }
 
-/** The shortest path that means `d` inside `ns`. */
-export function spelled(ws, d, ns) {
+/** The shortest path that means `d` inside `ns`, where a local hides whatever starts with its name. */
+export function spelled(ws, d, ns, locals) {
   const parts = d.q.split('.')
   for (let n = parts.length - 1; n > 0; n--) {
-    const s = parts.slice(n).join('.')
-    // Only the enclosing namespaces and the prelude resolve short names.
-    if (ws.resolve(s, ns) === d) return s
+    if (!locals?.has(parts[n]) && ws.resolve(parts.slice(n).join('.'), ns) === d) return written(parts.slice(n).join('.'))
   }
-  return d.q
+  return written(d.q)
 }
+
+/** A path as code: `r#match.arm`. */
+const written = path => (RESERVED.has(path.split('.')[0]) ? `r#${path}` : path)
 
 function types(p, list) {
   const { ws, cx } = p
@@ -365,34 +366,35 @@ function values(p, list, want) {
   reach(p, list, d => d.kind !== 'trait' || !d.std)
 }
 
-/** Names usable as they are, then anything else in the workspace by its full path. */
+/** Names usable as they are, then anything else in the workspace by its full path: a parent namespace is no scope. */
 function reach({ ws, cx }, list, keep) {
   const { children, byShort, byQ } = ws.tables()
-  let level = 2
-  for (let scope = cx.ns; ; scope = scope.slice(0, Math.max(scope.lastIndexOf('.'), 0))) {
+  const means = (name, d) => !cx.locals.has(name) && ws.resolve(name, cx.ns) === d
+  for (const scope of new Set([cx.ns, ''])) {
     for (const [name, d] of children.get(scope) ?? []) {
-      if (list.seen.has(name + '/') || !visible(d, cx.ns)) continue
-      if (!d) list.add({ label: name, kind: KIND.namespace, sort: '4' })
-      else if (keep(d) && ws.resolve(name, cx.ns) === d) declItem(d, list, { sort: String(level) })
+      if (cx.locals.has(name) || !visible(d, cx.ns)) continue
+      if (!d) list.add({ label: written(name), kind: KIND.namespace, sort: '4' })
+      else if (!means(name, d)) continue
+      else if (keep(d)) declItem(d, list, { sort: scope ? '2' : '3' })
       else if (children.has(d.q)) declItem(d, list, { sort: '6' })
     }
-    level = 3
-    if (!scope) break
   }
-  for (const q of PRELUDE.values()) {
+  for (const [name, q] of PRELUDE) {
     const d = byQ.get(q)
-    if (d && keep(d)) declItem(d, list, { sort: '4' })
+    if (d && keep(d) && means(name, d)) declItem(d, list, { sort: '4' })
   }
-  if (list.word.length < 2) return
+  // The rest has to wait for a word that narrows it down.
   list.more = true
+  if (list.word.length < 2) return
   for (const [short, ds] of byShort) {
     if (!short.toLowerCase().includes(list.word)) continue
     for (const d of ds) {
-      if (!keep(d) || d.kind === 'impl' || !visible(d, cx.ns) || ws.resolve(short, cx.ns) === d) continue
+      if (!keep(d) || byQ.get(d.q) !== d || !visible(d, cx.ns) || means(short, d)) continue
       const owner = byQ.get(d.owner)
       // Methods are found through a value; list only what a bare path would call.
       if (d.std && owner && short.toLowerCase().indexOf(list.word) !== 0) continue
-      const path = spelled(ws, d, cx.ns)
+      const path = spelled(ws, d, cx.ns, cx.locals)
+      if (cx.locals.has(path.split('.')[0])) continue
       if (d.kind === 'fn') fnItem(d, list, { label: path, sort: d.std ? '8' : '7' })
       else declItem(d, list, { label: path, sort: d.std ? '8' : '7' })
     }
@@ -415,7 +417,7 @@ export function missingOps(ws, d) {
   const file = ws.files.get(d.file)
   const have = new Set(file?.decls.filter(x => x.parent === d || (x.parent?.s === d.s && x.parent.kind === d.kind)).map(x => x.short))
   return names.flatMap(n => {
-    const owner = ws.resolve(n, d.ns)
+    const owner = ws.resolveFrom(n, d)
     return owner ? (ws.tables().byOwner.get(owner.q) ?? []).filter(m => m.kind === 'fn' && !have.has(m.short)).map(m => ({ owner, op: m })) : []
   })
 }

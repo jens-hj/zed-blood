@@ -63,7 +63,7 @@ export function typeDefinition(ws, file, offset) {
   const sym = symbolAt(ws, file, offset, p)
   if (!sym) return []
   const t = sym.type ?? (sym.kind === 'decl' ? sym.decl.ret ?? sym.decl.type : null) ?? (sym.kind === 'variant' ? { p: sym.owner.q, a: [] } : null)
-  const from = sym.kind === 'decl' ? { std: sym.decl.std, owner: sym.decl.owner, ns: sym.decl.ns } : sym.kind === 'field' && !sym.type?.p?.includes('.') ? { std: sym.owner.std, owner: sym.owner.owner, ns: sym.owner.ns } : p.cx
+  const from = sym.kind === 'decl' ? sym.decl : sym.kind === 'field' && !sym.type?.p?.includes('.') ? sym.owner : p.cx
   // `Option<Line>` and `[Line]` lead to `Line`.
   const inner = x => {
     const d = p.infer.typeDecl(x, from) ?? p.infer.typeDecl(x, p.cx)
@@ -90,7 +90,7 @@ export function implementations(ws, file, offset) {
     for (const x of f.decls) {
       const names = x.kind === 'impl' ? [x.trait] : x.kind === 'layer' ? x.services : []
       const type = !op && x.kind === 'impl' && (d.kind === 'struct' || d.kind === 'enum') && ws.head(x.target, x) === d.q
-      if (!type && (!owner || !names.some(n => ws.resolve(n, x.ns) === owner))) continue
+      if (!type && (!owner || !names.some(n => ws.resolveFrom(n, x) === owner))) continue
       if (!op || type) out.push({ path: f.path, s: x.ns_, e: x.kind === 'impl' ? x.ns_ + 4 : x.ne })
       else for (const m of f.decls) if (m.parent === x && m.short === op) out.push({ path: f.path, s: m.ns_, e: m.ne })
     }

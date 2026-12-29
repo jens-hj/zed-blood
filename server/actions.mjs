@@ -38,7 +38,7 @@ const FIX = {
     if (!names.length || !fn) return
     if (fn.kind !== 'fn') return add('Add `?`', mark)
     const short = names.map(n => near(ws, n, fn.ns))
-    const have = new Set((fn.fails ?? []).map(n => ws.resolve(n, fn.ns)?.q ?? n))
+    const have = new Set((fn.fails ?? []).map(n => ws.resolveFrom(n, fn)?.q ?? n))
     const missing = short.filter((_, i) => !have.has(names[i]))
     if (!missing.length) add('Add `?` to pass the failure on', mark)
     else add(`Add ${missing.map(n => `\`${n}\``).join(', ')} to \`fails\``, clause(file, fn, 'fails', missing)?.concat(mark))

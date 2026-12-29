@@ -36,3 +36,12 @@ test "an empty answer is one without items" {
     for text in ["null", "[]", "{\"items\":[]}", "{\"isIncomplete\":true,\"items\":[]}"] { assert server.is_empty_json(text) }
     for text in ["{}", "[1]", "{\"items\":[1]}", "0"] { assert !server.is_empty_json(text) }
 }
+
+test "what is no JSON reads as null" {
+    for text in ["", "null", "{", "nonsense"] {
+        assert server.read_json(text).root().is_null() && server.is_empty_json(text)
+        assert server.fields_of(text) == []
+    }
+    assert server.is_empty_json("[]") && server.is_empty_json("{\"items\":[]}") && !server.is_empty_json("{}") && !server.is_empty_json("[1]")
+    assert server.with_fields("{\"a\":1,\"b\":2}", [("b", "3"), ("a", ""), ("c", "4")]) == "{\"b\":3,\"c\":4}"
+}

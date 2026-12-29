@@ -2,7 +2,10 @@
 namespace server
 
 /// Reads a value. Text that is no JSON reads as null.
-pub fn read_json(text: str) -> std.json.Doc { std.json.Doc.parse(text) catch { std.json.Bad { .. } => std.json.Doc.new() } }
+pub fn read_json(text: str) -> std.json.Doc { std.json.Doc.parse(text) catch { std.json.Bad { .. } => null_doc() } }
+
+/// An empty document is not null.
+priv fn null_doc() -> std.json.Doc { std.json.Doc.parse("null") catch { std.json.Bad { .. } => std.json.Doc.new() } }
 
 /// What `read` makes of the value below a path of keys, or `other` if there is none.
 pub fn json_at<T: Clone>(root: std.json.DocNode, keys: [str], other: T, read: std.json.DocNode -> T) -> T {

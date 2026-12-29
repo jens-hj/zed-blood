@@ -79,6 +79,22 @@ test('restarts a crashed native server and hands it the open files', async () =>
   assert.equal(s.heard().filter(x => x.start).length, 2)
 })
 
+test('asks a restarted toolchain for its texts again', async () => {
+  const s = await open('namespace a\nfn f(v: Vec<u64>) { v.pu }\n')
+  const push = (await s.ask('textDocument/completion', 1, 24)).items.find(i => i.label === 'push')
+  const asked = async () => {
+    await s.rpc.request('completionItem/resolve', push)
+    return s.heard().filter(x => x.show).length
+  }
+  assert.deepEqual([await asked(), await asked()], [1, 1])
+  s.change([insert(1, 0, 'CRASH')])
+  await s.until(m => m.method === 'window/logMessage' && /restarting/.test(m.params.message))
+  s.change('namespace a\nfn f(v: Vec<u64>) { v.pu }\n')
+  for (let i = 0; i < 100 && s.heard().filter(x => x.start).length < 2; i++) await sleep(50)
+  await sleep(200)
+  assert.equal(await asked(), 2)
+})
+
 test('works without a toolchain, and says so once', async () => {
   const s = await open('namespace a\nfn f(n: u64) { n }\n', { blood: '/nowhere/blood' })
   const { message } = await s.until(m => m.method === 'window/showMessage')

@@ -40,6 +40,7 @@ if (command === 'lint') {
   note({ lint: files, at: 'end', pid: process.pid })
   process.exitCode = findings.length ? 1 : 0
 } else if (command === 'show') {
+  note({ show: args.at(-1) })
   console.log(`fn ${args.at(-1)}()\n\nAdds an item at the end.`)
 } else if (command === 'lsp') {
   note({ start: process.pid })

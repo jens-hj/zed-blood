@@ -248,6 +248,7 @@ function onDown(reason, retrying) {
 /** Hands a fresh native server every open document. What the last one said is for it to say again. */
 function resync() {
   diagnostics.clear('native')
+  manuals.clear()
   for (const doc of docs.values()) {
     doc.sent = doc.text
     native.notify('textDocument/didOpen', { textDocument: { uri: doc.uri, languageId: 'blood', version: doc.version, text: doc.text } })

@@ -94,14 +94,22 @@ const NONE = Object.freeze([])
 let shared = new Map()
 
 /**
- * Cuts declarations loose from the text they were read from. A slice of 13 or more characters is a pointer into the
- * whole string for V8, so that one name kept would keep the file.
+ * Cuts declarations loose from the text they were read from. For V8 a slice of 13 or more characters is a pointer into
+ * the whole string, so that one name kept would keep the file.
  */
 function flatten(o) {
+  if (Array.isArray(o)) {
+    for (let i = 0; i < o.length; i++) {
+      if (typeof o[i] === 'string') o[i] = own(o[i])
+      else if (o[i] && typeof o[i] === 'object') flatten(o[i])
+    }
+    return
+  }
   for (const k in o) {
     const v = o[k]
-    if (typeof v === 'string') o[k] = own(v)
-    else if (v && typeof v === 'object' && k !== 'parent') {
+    if (typeof v === 'string') {
+      if (v.length > 12) o[k] = own(v)
+    } else if (v && typeof v === 'object' && k !== 'parent') {
       if (Array.isArray(v) && !v.length) o[k] = NONE
       else flatten(v)
     }

@@ -80,6 +80,8 @@ export class Infer {
     const d = this.declAt(offset)
     return {
       ns: d?.ns ?? this.file.decls.at(-1)?.ns ?? '',
+      file: this.file.path,
+      pkg: this.ws.packageOf(this.file.path),
       tparams: [...(d?.tparams ?? []), ...(d?.parent?.tparams ?? [])],
       self: d?.parent?.kind === 'impl' ? d.parent.target : null,
       locals: this.scope(offset, d),

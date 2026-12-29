@@ -199,6 +199,16 @@ export class Workspace {
     return this.tables().children.has(name)
   }
 
+  /** The directory of the package a file belongs to, or '' for a file on its own. */
+  packageOf(p) {
+    const t = this.tables()
+    t.packages ??= new Set([...this.files.values()].filter(f => f.manifest && f.ts[0].t === 'Package').map(f => path.dirname(f.path)))
+    for (let dir = path.dirname(p); ; dir = path.dirname(dir)) {
+      if (t.packages.has(dir)) return dir
+      if (dir === path.dirname(dir)) return ''
+    }
+  }
+
   /** The canonical name of a type's constructor: `std.Vec`, `demo.Line`, `str`, `[]`. */
   head(t, from) {
     if (!t) return ''

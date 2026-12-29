@@ -1,5 +1,5 @@
 import { KEYWORDS, RESERVED, skip } from './lexer.mjs'
-import { argIndex, callAt, enclosing, enums, expected, literalAt, namespacesOf, Point, subjectOf } from './resolve.mjs'
+import { argIndex, callAt, enclosing, enums, expected, literalAt, namespacesOf, Point, subjectOf, visible } from './resolve.mjs'
 import { block, paramText, signature, typeText } from './render.mjs'
 import { PRELUDE } from './workspace.mjs'
 
@@ -98,6 +98,8 @@ export function complete(ws, file, offset, snippets) {
   const lit = b >= 0 ? literalAt(infer, b, cx) : null
   const slot = prev?.t === '{' || prev?.t === ',' || (typing ? ts[i].nl > 0 : lineStart(file.text, offset))
   if (lit && slot) {
+    // One field out of reach, and the whole literal or pattern is refused.
+    if (!lit.variant && lit.fields.some(f => !visible(ws, f, cx, 'write', lit.owner))) return list.done()
     const used = new Set(fieldsUsed(ts, b, i))
     for (const f of lit.fields) {
       if (used.has(f.name)) continue
@@ -257,9 +259,9 @@ function members(p, start, i, list) {
     const all = d?.kind === 'const' ? [] : d ? [infer.typeDecl({ p: path, a: [] }, cx)?.q ?? d.q] : namespacesOf(ws, path, cx.ns)
     for (const q of all) {
       if (d?.kind === 'enum') variants(d, list, '', '0')
-      for (const m of d ? ws.methods({ p: q, a: [] }) : []) if (!ws.tables().children.get(q)?.has(m.short)) fnItem(m, list, { sort: '6' })
+      for (const m of d ? ws.methods({ p: q, a: [] }) : []) if (!ws.tables().children.get(q)?.has(m.short) && visible(ws, m, cx)) fnItem(m, list, { sort: '6' })
       for (const [name, c] of ws.tables().children.get(q) ?? []) {
-        if (!visible(c, cx.ns) || (c && !d && ws.resolve(`${path}.${name}`, cx.ns) !== c)) continue
+        if (!visible(ws, c, cx, 'path') || (c && !d && ws.resolve(`${path}.${name}`, cx.ns) !== c)) continue
         if (c) declItem(c, list, { sort: d && /^(new|from|with|open)/.test(name) ? '1' : undefined })
         else list.add({ label: name, kind: KIND.namespace, sort: '4' })
       }
@@ -270,17 +272,13 @@ function members(p, start, i, list) {
   if (!type) return
   const owner = infer.typeDecl(type, cx)
   const sub = owner ? infer.bindParams(owner, type) : null
-  if (owner?.kind === 'struct') for (const f of owner.fields) list.add({ label: f.name, kind: KIND.field, sort: '0', detail: `: ${typeText(infer.subst(f.type, sub, owner) ?? f.type)}`, doc: f.doc })
+  const use = /^([-+*\/%&|^]|<<)?=$/.test(ts[list.to > list.from ? i + 1 : i]?.t) ? 'write' : 'read'
+  if (owner?.kind === 'struct') for (const f of owner.fields) if (visible(ws, f, cx, use, owner)) list.add({ label: f.name, kind: KIND.field, sort: '0', detail: `: ${typeText(infer.subst(f.type, sub, owner) ?? f.type)}`, doc: f.doc })
   type.tuple?.forEach((t, n) => list.add({ label: String(n), kind: KIND.field, sort: '0', detail: `: ${typeText(t)}` }))
-  for (const m of ws.methods(type, cx)) if (visible(m, cx.ns)) fnItem(m, list, { receiver: true, sort: '2' })
+  for (const m of ws.methods(type, cx)) if (visible(ws, m, cx)) fnItem(m, list, { receiver: true, sort: '2' })
   const bound = cx.tparams.find(t => t.name === type.p)
   for (const b of bound?.bounds ?? []) for (const m of ws.tables().byOwner.get(ws.resolve(b, cx.ns)?.q) ?? []) if (m.kind === 'fn') fnItem(m, list, { receiver: true, sort: '2' })
   if (!list.seen.has('clone/')) list.add({ label: 'clone', kind: KIND.method, sort: '4', detail: '()', desc: `-> ${typeText({ ...type, mode: '' })}`, insert: 'clone()' })
-}
-
-/** A private item is only offered inside its own namespace tree. */
-function visible(d, ns) {
-  return !d || d.vis !== 'priv' || d.ns === ns || ns.startsWith(d.ns + '.') || d.ns.startsWith(ns + '.')
 }
 
 function variants(d, list, dot, sort, pattern = false) {
@@ -304,7 +302,7 @@ function implicit(p, dot, list) {
   const pattern = b >= 0 && infer.ts[b].t === '{' && !!subjectOf(infer, b, cx)
   const d = infer.typeDecl(expected(infer, dot, cx), cx)
   if (d?.kind === 'enum') return variants(d, list, '', '0', pattern)
-  for (const e of enums(ws)) if (visible(e, cx.ns)) variants(e, list, '', '5', pattern)
+  for (const e of enums(ws)) if (visible(ws, e, cx)) variants(e, list, '', '5', pattern)
 }
 
 function clause(p, header, list) {
@@ -313,7 +311,7 @@ function clause(p, header, list) {
   const errors = header === 'fails' ? failures(ws) : null
   for (const d of ws.tables().byQ.values()) {
     if (want ? !want.includes(d.kind) : !(errors.has(d.q) || (list.word && !d.std && (d.kind === 'struct' || d.kind === 'enum')))) continue
-    if (!visible(d, cx.ns)) continue
+    if (!visible(ws, d, cx)) continue
     const name = spelled(ws, d, cx.ns)
     list.add({ label: name, kind: KIND[d.kind], sort: d.std ? '3' : errors?.has(d.q) ? '0' : '1', desc: d.kind, q: d.q, doc: d.std ? undefined : docOf(d) })
   }
@@ -372,7 +370,7 @@ function reach({ ws, cx }, list, keep) {
   const means = (name, d) => !cx.locals.has(name) && ws.resolve(name, cx.ns) === d
   for (const scope of new Set([cx.ns, ''])) {
     for (const [name, d] of children.get(scope) ?? []) {
-      if (cx.locals.has(name) || !visible(d, cx.ns)) continue
+      if (cx.locals.has(name) || !visible(ws, d, cx)) continue
       if (!d) list.add({ label: written(name), kind: KIND.namespace, sort: '4' })
       else if (!means(name, d)) continue
       else if (keep(d)) declItem(d, list, { sort: scope ? '2' : '3' })
@@ -389,7 +387,7 @@ function reach({ ws, cx }, list, keep) {
   for (const [short, ds] of byShort) {
     if (!short.toLowerCase().includes(list.word)) continue
     for (const d of ds) {
-      if (!keep(d) || byQ.get(d.q) !== d || !visible(d, cx.ns) || means(short, d)) continue
+      if (!keep(d) || byQ.get(d.q) !== d || !visible(ws, d, cx) || means(short, d)) continue
       const owner = byQ.get(d.owner)
       // Methods are found through a value; list only what a bare path would call.
       if (d.std && owner && short.toLowerCase().indexOf(list.word) !== 0) continue
@@ -402,7 +400,7 @@ function reach({ ws, cx }, list, keep) {
 }
 
 function owners(ws, cx, list) {
-  for (const [name, d] of ws.tables().children.get(cx.ns) ?? []) if (d && TYPES.has(d.kind)) list.add({ label: name, kind: KIND[d.kind], insert: `${name}.`, sort: '1' })
+  for (const [name, d] of ws.tables().children.get(cx.ns) ?? []) if (d && TYPES.has(d.kind) && visible(ws, d, cx)) list.add({ label: name, kind: KIND[d.kind], insert: `${name}.`, sort: '1' })
 }
 
 function namespaces(ws, list) {

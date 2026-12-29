@@ -2,7 +2,7 @@
 import { skip } from './lexer.mjs'
 import { Infer } from './infer.mjs'
 import { known, parseType, show } from './syntax.mjs'
-import { enclosing, enums, literalAt, Point } from './resolve.mjs'
+import { enclosing, enums, literalAt, Point, visible } from './resolve.mjs'
 import { missingOps, spelled } from './complete.mjs'
 import { typeText } from './render.mjs'
 import { indentAt } from './text.mjs'
@@ -78,9 +78,10 @@ const FIX = {
     if (!name) return
     const at = text.indexOf(name, d.s)
     if (at < 0 || at > d.e) return
-    const ns = infer.declAt(d.s)?.ns ?? ''
+    const cx = infer.context(d.s)
+    const { ns } = cx
     const last = name.split('.').at(-1)
-    const paths = (ws.tables().byShort.get(last) ?? []).filter(x => x.vis !== 'priv' || x.ns === ns).map(x => spelled(ws, x, ns))
+    const paths = (ws.tables().byShort.get(last) ?? []).filter(x => visible(ws, x, cx)).map(x => spelled(ws, x, ns, cx.locals))
     const suggested = /did you mean (.+?)\?/.exec(d.message)?.[1].split(/, | or /).map(n => near(ws, n.replaceAll('`', ''), ns)) ?? []
     const mine = p => (ws.resolve(p, ns)?.std === true ? 1 : 0)
     const all = [...new Set([...paths, ...suggested])].filter(p => p !== name).sort((a, b) => mine(a) - mine(b)).slice(0, 6)

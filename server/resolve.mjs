@@ -228,6 +228,21 @@ export function variantOwner(infer, i, name, cx) {
   return only
 }
 
+/**
+ * Whether code at `from` may use `x`, a declaration or a field of `owner`. `use` says how: a declaration by its bare
+ * `name` or by a longer `path`, a field by `read`ing it or, in a literal, a pattern or an assignment, to `write` it.
+ * @param {{ns: string, pkg: string, file: string}} from
+ */
+export function visible(ws, x, from, use = 'name', owner = x) {
+  if (x?.vis !== 'priv') return true
+  if (owner.std) return false
+  if (owner === x && x.file === from.file) return true
+  if (ws.packageOf(owner.file) !== from.pkg) return false
+  if (use === 'read') return true
+  // `priv fn Line.secret` and `priv layer Db.Fake` never leave their file, and no path leads to any private item.
+  return owner.ns === from.ns && (use === 'write' || (use === 'name' && !x.name.includes('.')))
+}
+
 /** Every enum of the workspace, then the prelude's. */
 export function enums(ws) {
   const t = ws.tables()

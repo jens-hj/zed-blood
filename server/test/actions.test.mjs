@@ -48,3 +48,10 @@ test('offers one way to add arms, not two', () => {
   const list = codeActions(ws, file, s, s, [{ code: 'non_exhaustive_match', message: 'no arm matches `Paid`, `Refunded`', s, e: s + 5, raw: {} }])
   assert.equal(list.filter(a => /arm/.test(a.title)).length, 1)
 })
+
+test('a function body has no missing fields', () => {
+  for (const ret of ['Line', 'Vec<Line>', 'Line fails { TooMany }']) {
+    const { ws, file, offset } = project(`${SHOP}\nfn f(q: u64) -> ${ret} {\n    ‸\n}`)
+    assert.deepEqual(codeActions(ws, file, offset, offset, []), [])
+  }
+})

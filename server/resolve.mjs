@@ -1,6 +1,6 @@
 // What the name at a point means.
-import { KEYWORDS, code, skip } from './lexer.mjs'
-import { Infer } from './infer.mjs'
+import { KEYWORDS, skip } from './lexer.mjs'
+import { holeFile, Infer } from './infer.mjs'
 import { parseType, show } from './syntax.mjs'
 
 /**
@@ -20,11 +20,10 @@ export class Point {
     for (let n = 0; n < 8; n++) {
       const t = infer.ts[i]?.s < offset ? infer.ts[i] : null
       if (!t || t.k !== 'str') break
-      const sub = t.sub ? code(t.sub) : []
       this.inString = true
-      const inner = new Infer(ws, { ...file, ts: sub })
+      const inner = new Infer(ws, holeFile(file, t.sub ?? []))
       const j = inner.indexAt(offset)
-      if (!inHole(file.text, t, offset, sub)) break
+      if (!inHole(file.text, t, offset, inner.ts)) break
       this.inString = false
       this.hole = true
       infer = inner
@@ -98,6 +97,8 @@ export function literalAt(infer, b, cx) {
   }
   if (ts[n]?.k !== 'id' || KEYWORDS.has(ts[n].t)) return null
   if (ts[b].nl) return null
+  // `fn f() -> Line {` looks the same, but there the parser knows better.
+  if (!infer.file.hole && infer.declAt(ts[b].s)?.body?.[0] === b) return null
   let s = n
   while (s > 1 && ts[s - 1].t === '.' && ts[s - 2].k === 'id' && !KEYWORDS.has(ts[s - 2].t) && ts[s - 1].s === ts[s - 2].e) s -= 2
   if (ts[s - 1]?.t === '.') {
@@ -106,7 +107,7 @@ export function literalAt(infer, b, cx) {
     const variant = owner?.variants.find(v => v.name === ts[s].t)
     return variant ? { owner, variant, fields: variant.fields } : null
   }
-  if (['struct', 'enum', 'trait', 'service', 'layer', 'impl', 'for', 'if', 'match', 'while', 'in'].includes(ts[s - 1]?.t)) return null
+  if (['struct', 'enum', 'trait', 'service', 'layer', 'impl', 'for', 'if', 'match', 'while', 'in', '->'].includes(ts[s - 1]?.t)) return null
   const path = ts.slice(s, n + 1).map(t => t.t).join('')
   const d = path === 'Self' ? infer.typeDecl(cx.self, cx) : infer.typeDecl({ p: path, a: [] }, cx)
   if (d?.kind === 'struct') return { owner: d, fields: d.fields }

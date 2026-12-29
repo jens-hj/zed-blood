@@ -1030,7 +1030,7 @@ export function shortName(q) {
   return PRELUDE_NAMES.get(q) ?? q
 }
 
-/** An `Infer` over the tokens inside one string, so `${x.` completes like code. */
+/** The file as seen from inside one of its strings, so `${x.` completes like code. `d.body` does not index these tokens. */
 export function holeFile(file, tokens) {
-  return { ...file, ts: code(tokens) }
+  return { ...file, ts: code(tokens), hole: true }
 }

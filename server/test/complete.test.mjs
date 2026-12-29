@@ -35,6 +35,15 @@ test('patterns in a match', () => {
   assert.equal(items.find(i => i.label === 'Refunded').edit, 'Refunded { ${1:at}, ${2:reason} } => $0')
 })
 test('fields left in a literal', () => assert.deepEqual(names(inBody('let l = Line { sku: "a", ‸ }')), ['qty']))
+test('a function body is no struct literal, whatever type it returns', () => {
+  for (const head of ['-> Line', '-> shop.Line', '-> Vec<Line>', '-> Line fails { TooMany }', '-> Line fails TooMany', '-> Line needs { std.sys.Stdio }']) {
+    const items = labels(`${SHOP}\nfn probe(q: u64) ${head} {\n    ‸\n}\n`)
+    has(items, 'q', 'let', 'load')
+    assert.ok(!names(items).includes('sku'), head)
+  }
+  has(labels(`${SHOP}\nfn probe(q: u64) -> Line {\n    Line { ‸ }\n}\n`), 'sku')
+  has(labels(`${SHOP}\nfn probe() -> str { "\${Line { ‸ }}" }\n`), 'sku')
+})
 test('names inside a string hole', () => has(inBody('let s = "n: ${li‸}"'), 'line'))
 test('nothing inside plain text or comments', () => {
   assert.equal(inBody('let s = "li‸"').length, 0)

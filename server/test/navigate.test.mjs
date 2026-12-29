@@ -66,6 +66,11 @@ test('rename a field across files spells out shorthands', () => {
   assert.equal(out['b.blood'], 'namespace b\nfn f(name: str) -> str {\n    let p = a.P { title: name, age: 1 }\n    let q = other(name)\n    p.title\n}\n')
 })
 
+test('renaming a field leaves a local of that name at the start of a body alone', () => {
+  const source = 'namespace a\npub struct P { cou‸nt: u64 }\nfn log(n: u64) {}\npub fn f() -> P {\n    let count = 3u64\n    log(count)\n    count.to_string()\n    P { count: 1 }\n}\n'
+  assert.equal(renamed(source, 'total')['main.blood'], source.replace('cou‸nt', 'total').replace('{ count: 1', '{ total: 1'))
+})
+
 test('rename refuses what it cannot place', () => {
   assert.match(renamed('namespace a\nstruct P { na‸me: str }\nfn f(x: Unknown) { x.name }\n', 'title'), /Cannot rename safely/)
   assert.match(renamed('namespace a\nfn f(v: Vec<u64>) { v.pu‸sh(1) }\n', 'add'), /standard library/)

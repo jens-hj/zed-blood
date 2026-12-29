@@ -41,7 +41,7 @@ pub fn Type.unit() -> Type { Type { shape: .Tuple } }
 
 pub fn Type.path(move name: str, move args: Vec<Type>) -> Type { Type { shape: .Path, name, parts: args } }
 
-pub fn Type.named(name: str) -> Type { Type { shape: .Path, name: name.clone() } }
+pub fn Type.named(name: str) -> Type { Type { shape: .Path, name: "$name" } }
 
 pub fn Type.slice_of(move item: Type) -> Type { Type { shape: .Slice, parts: [move item] } }
 

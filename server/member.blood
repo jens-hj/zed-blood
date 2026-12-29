@@ -142,10 +142,12 @@ pub fn Code.member_of(c: Code, receiver: Type, name: str, cx: Context) -> Option
         return .Some(Member { receiver: receiver.clone(), ty })
     }
     let owner = ws.type_decl(receiver, cx.site())
-    if owner is .Some(id) && field_of(ws.decl(id).fields, name) is .Some(f) {
+    if owner is .Some(id) {
         let d = ws.decl(id)
-        let ty = ws.subst(d.fields[f].ty, bind_params(d, receiver), owner)
-        return .Some(Member { field: .Some(f), owner, receiver: receiver.clone(), ty })
+        if field_of(d.fields, name) is .Some(f) {
+            let ty = ws.subst(d.fields[f].ty, bind_params(d, receiver), owner)
+            return .Some(Member { field: .Some(f), owner, receiver: receiver.clone(), ty })
+        }
     }
     if name == "clone" || name == "to_owned" { return .Some(Member { builtin: true, receiver: receiver.clone(), ty: receiver.with_mode(.Plain) }) }
     if ws.method(receiver, cx.site(), name) is .Some(id) { return .Some(Member { decl: .Some(id), receiver: receiver.clone() }) }

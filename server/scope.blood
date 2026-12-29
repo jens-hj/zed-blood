@@ -30,8 +30,16 @@ pub struct Context {
     /// Every name bound on the way, when somebody wants them kept.
     pub keep: bool = false
     pub bound: Vec<Local> = []
+    /// What the declaration around binds, once somebody has asked. See `Code.binder_at`.
+    pub binders: Option<Binders> = .None
     /// How deep we are in expressions within expressions.
     pub depth: u64 = 0
+}
+
+/// The names that a declaration binds, by each place where one is written.
+pub struct Binders {
+    pub locals: Vec<Local>
+    pub places: Map<u64, u64>
 }
 
 pub fn Context.site(cx: Context) -> Site { Site { scope: cx.ns } }

@@ -1,0 +1,548 @@
+/// What the name at a point means.
+namespace server
+
+@derive(Copy, Eq)
+pub enum SymbolKind {
+    Local
+    /// A parameter that a call names: `f(count: 1)`.
+    Param
+    Field
+    Variant
+    Decl
+    Namespace
+    /// Something without a declaration, such as `clone` or a type parameter.
+    Builtin
+}
+
+pub struct Symbol {
+    pub kind: SymbolKind
+    pub name: str = ""
+    pub s: u64 = 0
+    pub e: u64 = 0
+    pub local: Option<Local> = .None
+    /// The declaration it names, or the function whose parameter it is.
+    pub decl: Option<DeclId> = .None
+    /// The type that has the field or variant. A field with a variant belongs to that.
+    pub owner: Option<DeclId> = .None
+    pub variant: Option<u64> = .None
+    pub field: Option<u64> = .None
+    pub ty: Type = Type.unknown()
+    pub type_param: Option<TypeParam> = .None
+    /// The full name of a namespace.
+    pub full: str = ""
+    /// Only the name speaks for it.
+    pub guess: bool = false
+}
+
+/// A cursor among tokens. In a string's `${...}` those are the ones of the hole.
+pub struct Spot {
+    /// The first token that ends after the offset.
+    pub i: u64
+    /// Inside a string, but in none of its holes.
+    pub in_string: bool = false
+    pub hole: Option<Vec<Token>> = .None
+}
+
+/// Finds an offset of the file.
+pub fn Code.spot(c: Code, at: u64) -> Spot {
+    let spot = Spot { i: c.index_at(at) }
+    if spot.i >= c.ts.len() { return spot }
+    let t = c.ts[spot.i]
+    for _ in 0..8 {
+        if !(t.kind is .Text) || t.s >= at { break }
+        spot.in_string = true
+        let inner = code_of(c.holes[t.holes.s..t.holes.e])
+        if !in_hole(c.text, t, at, inner) { break }
+        spot.in_string = false
+        spot.i = std.slice.partition_point(inner) { x => x.e <= at }
+        let more = spot.i < inner.len()
+        if more { t = inner[spot.i] }
+        spot.hole = .Some(inner)
+        if !more { break }
+    }
+    spot
+}
+
+/// The code around a spot.
+pub fn Spot.code(spot: Spot, c: Code) -> Code from { spot, c } { if spot.hole is .Some(ts) { Code { ts, hole: true, ..c } } else { c } }
+
+/// Whether an offset lies inside one of the string's `${...}` or `$name` holes.
+priv fn in_hole(text: str, t: Token, at: u64, inner: [Token]) -> bool {
+    for x in inner {
+        if x.hole && x.s <= at && at <= x.e { return true }
+    }
+    // The nearest `${` before the offset that has not closed yet.
+    let b: [u8] = text
+    let i = t.s
+    while i < at {
+        if b[i] == '\\' {
+            i += 2
+            continue
+        }
+        if b[i] == '$' && i + 1 < b.len() && b[i + 1] == '$' {
+            i += 2
+            continue
+        }
+        if b[i] == '$' && i + 1 < b.len() && b[i + 1] == '{' {
+            let depth: u64 = 0
+            let j = i + 2
+            while j < at {
+                if b[j] == '{' {
+                    depth += 1
+                } else if b[j] == '}' {
+                    if depth == 0 { break }
+                    depth -= 1
+                } else if b[j] == '"' {
+                    for x in inner {
+                        if x.kind is .Text && x.s == j && x.e > j { j = x.e - 1 }
+                    }
+                }
+                j += 1
+            }
+            if j >= at { return true }
+            i = j
+        }
+        i += 1
+    }
+    false
+}
+
+/// The name under or just before an offset, near token `i`.
+pub fn Code.name_at(c: Code, i: u64, at: u64) -> Option<u64> {
+    for k in [i, i - std.num.min(i, 1)] {
+        if c.is_name(k) && c.ts[k].s <= at && at <= c.ts[k].e { return .Some(k) }
+    }
+    .None
+}
+
+/// The struct or variant whose fields a brace lists, in a literal or a pattern. See `Decl.slots`.
+@derive(Copy)
+pub struct Literal {
+    pub owner: DeclId
+    pub variant: Option<u64> = .None
+}
+
+/// The literal or pattern whose brace is at `b`.
+pub fn Code.literal_at(c: Code, b: u64, mut cx: Context) -> Option<Literal> {
+    if !(c.word(b) is .OpenBrace) || b < 1 || c.is_first(b) { return .None }
+    // Just past the last name before the brace.
+    let n = if c.word(b - 1) is .Greater { c.angle_before(b - 1) ?? 0 } else { b }
+    if n == 0 || !c.is_plain_name(n - 1) { return .None }
+    // `fn f() -> Line {` looks the same, but there the parser knows better.
+    if !c.hole && c.decl_at(c.ts[b].s) is .Some(id) && c.ws.decl(id).body is .Some(body) && body.s == b { return .None }
+    let s = n - 1
+    while s > 1 && c.word(s - 1) is .Dot && c.is_plain_name(s - 2) && c.ts[s - 1].s == c.ts[s - 2].e { s -= 2 }
+    let before = c.back(s, 1)
+    if before is .Dot {
+        // `.Paid { at }`
+        let (found, _) = c.variant_owner(s - 1, c.str(s), mut cx)
+        let .Some(owner) = found else { return .None }
+        return .Some(Literal { owner, variant: variant_of(c.ws.decl(owner), c.str(s)) })
+    }
+    if before is .Struct | .Enum | .Trait | .Service | .Layer | .Impl | .For | .If | .Match | .While | .In | .Arrow { return .None }
+    let path = c.path(s, n)
+    let named = if path == "Self" { c.ws.type_decl(cx.self_type, cx.site()) } else { c.ws.type_decl(Type.named(path), cx.site()) }
+    if named is .Some(owner) && c.ws.decl(owner).kind is .Struct { return .Some(Literal { owner }) }
+    let up = split_name(path).0.to_owned()
+    if up.is_empty() { return .None }
+    let .Some(owner) = c.ws.type_decl(Type.named(up), cx.site()) else { return .None }
+    let variant = variant_of(c.ws.decl(owner), split_name(path).1)
+    if variant is .Some(_) { .Some(Literal { owner, variant }) } else { .None }
+}
+
+/// A call: what is called, and what it takes there, with type parameters filled in.
+pub struct CallSite {
+    pub callee: Member
+    pub params: Vec<Slot>
+}
+
+/// The call whose parenthesis is at `b`.
+pub fn Code.call_at(c: Code, b: u64, mut cx: Context) -> Option<CallSite> {
+    if !(c.word(b) is .OpenParen) || c.is_first(b) { return .None }
+    let .Some(callee) = c.callee(b, mut cx) else { return .None }
+    if callee.decl is .Some(id) {
+        let d = c.ws.decl(id)
+        if callee.variant is .Some(_) { return .Some(CallSite { params: d.slots(callee.variant).to_vec(), callee }) }
+        if d.kind is .Fn {
+            let sub = c.ws.receiver_bindings(callee)
+            let skipped: u64 = if callee.receiver.is_unknown() || d.params.len() == 0 { 0 } else { 1 }
+            let params = d.params[skipped..].to_vec()
+            for p in mut params { p.ty = or_else(c.ws.subst(p.ty, sub, .Some(id)), p.ty.clone()) }
+            return .Some(CallSite { callee, params })
+        }
+    }
+    if !callee.ty.is_function() { return .None }
+    let params: Vec<Slot> = [Slot { name: "", ty: t.clone(), mode: t.mode } for t in callee.ty.params()]
+    .Some(CallSite { callee, params })
+}
+
+/// What the `match` whose brace is at `b` looks at.
+pub fn Code.subject_of(c: Code, b: u64, mut cx: Context) -> Type {
+    let j = b
+    for _ in 0..80 {
+        if j == 0 { break }
+        j -= 1
+        let w = c.word(j)
+        if w.closes() {
+            let .Some(open) = enclosing(c.ts, j) else { break }
+            j = open
+            continue
+        }
+        if w.opens() || w is .Semicolon | .Catch | .Let { break }
+        if w is .Match { return c.head_expr(j + 1, b, mut cx).ty }
+    }
+    Type.unknown()
+}
+
+/// The type of the operand that ends just before `end`.
+priv fn Code.operand(c: Code, end: u64, mut cx: Context) -> Type { c.expr(c.chain_start(end), end, mut cx).ty }
+
+/// The type that the place starting at token `i` wants, when the code around it says so.
+pub fn Code.expected(c: Code, i: u64, mut cx: Context) -> Type {
+    if i == 0 || i > c.ts.len() { return Type.unknown() }
+    let before = c.ts[i - 1]
+    let b = enclosing(c.ts, i)
+    if before.kind is .Mark {
+        match before.word {
+            .Equal | .NotEqual => return c.operand(i - 1, mut cx)
+            .Default => {
+                let ty = c.operand(i - 1, mut cx)
+                let head = c.ws.head(ty, Site { scope: "" })
+                return if head == "std.Option" || head == "std.Result" { part(ty, 0) } else { ty }
+            }
+            .Assign => {
+                let j = i - 1
+                for _ in 0..40 {
+                    if j == 0 { break }
+                    j -= 1
+                    if c.word(j) is .Colon { return parse_type(c.text, c.ts, j + 1, i - 1).0 }
+                    if c.word(j) is .Let | .Semicolon | .OpenBrace | .CloseBrace { break }
+                }
+                return c.operand(i - 1, mut cx)
+            }
+            .Colon => return if i < 2 { Type.unknown() } else { c.named_slot(b, i - 2, mut cx) }
+            _ => {}
+        }
+        let open: Word = if b is .Some(at) { c.word(at) } else { .End }
+        if b is .Some(at) {
+            if before.word is .OpenParen | .Comma && open is .OpenParen {
+                if c.call_at(at, mut cx) is .Some(call) {
+                    let n = arg_index(c.ts, at, i)
+                    return if n < call.params.len() { call.params[n].ty.clone() } else { Type.unknown() }
+                }
+                // `.Err(.Closed)`: what a variant holds.
+                let s = c.chain_start(at)
+                if c.word(s) is .Dot && s + 2 == at { return c.payload(s, arg_index(c.ts, at, i), mut cx) }
+            }
+            if before.word is .OpenBracket | .Comma && open is .OpenBracket {
+                if c.is_index(at) { return Type.unknown() }
+                return part(c.expected(at, mut cx), 0)
+            }
+            if before.word is .Bar | .OpenBrace | .Comma | .CloseBrace {
+                let subject = c.subject_of(at, mut cx)
+                if !subject.is_unknown() { return subject }
+            }
+        }
+        if before.word is .Bar {
+            let j = i - 1
+            while j > 1 && i - j < 39 {
+                j -= 1
+                if c.word(j) is .Is { return c.operand(j, mut cx) }
+            }
+        }
+    } else if before.kind is .Name {
+        match before.word {
+            .Is => return c.operand(i - 1, mut cx)
+            .Let => {
+                let .Some(eq) = c.find(i, c.ts.len(), .Assign) else { return Type.unknown() }
+                return c.expr(eq + 1, c.ts.len(), mut cx).ty
+            }
+            .Return => return c.returned(cx)
+            _ => {}
+        }
+    }
+    if b is .Some(at) && c.is_first(i) {
+        let subject = c.subject_of(at, mut cx)
+        if !subject.is_unknown() { return subject }
+    }
+    c.returned(cx)
+}
+
+/// What the function around gives.
+priv fn Code.returned(c: Code, cx: Context) -> Type { if cx.decl is .Some(id) { c.ws.decl(id).ret.clone() } else { Type.unknown() } }
+
+/// The type of the field or parameter that token `i` names in front of a colon.
+priv fn Code.named_slot(c: Code, b: Option<u64>, i: u64, mut cx: Context) -> Type {
+    let .Some(at) = b else { return Type.unknown() }
+    let name = c.str(i)
+    if c.literal_at(at, mut cx) is .Some(lit) {
+        let slots = c.ws.decl(lit.owner).slots(lit.variant)
+        let .Some(f) = slots.find_index({ s => s.name == name }) else { return Type.unknown() }
+        return or_else(c.ws.subst(slots[f].ty, Bindings {}, .Some(lit.owner)), slots[f].ty.clone())
+    }
+    let .Some(call) = c.call_at(at, mut cx) else { return Type.unknown() }
+    let .Some(f) = call.params.find_index({ s => s.name == name }) else { return Type.unknown() }
+    call.params[f].ty.clone()
+}
+
+/// The type of entry `n` in the variant whose dot is at `s`.
+priv fn Code.payload(c: Code, s: u64, n: u64, mut cx: Context) -> Type {
+    let outer = c.expected(s, mut cx)
+    let .Some(owner) = c.ws.type_decl(outer, cx.site()) else { return Type.unknown() }
+    let d = c.ws.decl(owner)
+    let .Some(v) = variant_of(d, c.str(s + 1)) else { return Type.unknown() }
+    if n >= d.variants[v].fields.len() { return Type.unknown() }
+    c.ws.subst(d.variants[v].fields[n].ty, bind_params(d, outer), .Some(owner))
+}
+
+/// Whether the bracket at `b` picks from a value rather than making a list.
+priv fn Code.is_index(c: Code, b: u64) -> bool {
+    if b == 0 || c.is_first(b) { return false }
+    let before = c.ts[b - 1]
+    before.kind is .Text || c.is_plain_name(b - 1) || before.word.closes()
+}
+
+/// The enum that `.name` at the dot `i` belongs to, and whether that is a guess: no other has such a variant.
+pub fn Code.variant_owner(c: Code, i: u64, name: str, mut cx: Context) -> (Option<DeclId>, bool) {
+    let ws = c.ws
+    let wanted = ws.type_decl(c.expected(i, mut cx), cx.site())
+    if wanted is .Some(id) && variant_of(ws.decl(id), name) is .Some(_) { return (wanted, false) }
+    let given = ws.type_decl(c.returned(cx), cx.site())
+    if given is .Some(id) && variant_of(ws.decl(id), name) is .Some(_) { return (given, false) }
+    // `.Some` is Option's wherever it stands.
+    let only = ws.enum_with(name)
+    (only, if only is .Some(id) { !ws.is_library(id) } else { false })
+}
+
+// Who may use what
+
+@derive(Copy, Eq)
+pub enum Use {
+    /// By its bare name.
+    Name
+    /// By a longer path.
+    Path
+    /// Reading a field.
+    Read
+    /// In a literal, a pattern or an assignment.
+    Write
+}
+
+/// Whether code in `cx` may use a declaration.
+pub fn Workspace.can_use(ws: Workspace, id: DeclId, cx: Context, how: Use) -> bool {
+    let d = ws.decl(id)
+    if !(d.access is .Priv) { return true }
+    if ws.is_library(id) { return false }
+    // `priv fn Line.secret` and `priv layer Db.Fake` never leave their file, and no path leads to any private item.
+    id.file == cx.file || (how is .Name && d.ns == cx.ns && !d.name.contains(".") && ws.package_of(ws.files[id.file].path) == cx.package)
+}
+
+/// The same for a field of `owner`.
+pub fn Workspace.can_reach(ws: Workspace, field: Slot, owner: DeclId, cx: Context, how: Use) -> bool {
+    if !(field.access is .Priv) { return true }
+    if ws.is_library(owner) || ws.package_of(ws.files[owner.file].path) != cx.package { return false }
+    how is .Read || ws.decl(owner).ns == cx.ns
+}
+
+/// Every namespace that a path can name inside `ns`: `ui` in `app` is both `app.ui` and the package `ui`.
+pub fn Workspace.namespaces_of(ws: Workspace, path: str, ns: str) -> Vec<str> {
+    let plain = path.replace("r#", "")
+    let out: Vec<str> = []
+    if !ns.is_empty() && ws.is_namespace("$ns.$plain") { out.push("$ns.$plain") }
+    if ws.is_namespace(plain) && !out.contains(plain) { out.push("$plain") }
+    out
+}
+
+// Symbols
+
+/// The symbol at an offset of the file.
+pub fn Code.symbol_at(c: Code, at: u64) -> Option<Symbol> {
+    let cx = c.context(at)
+    c.symbol_in(at, mut cx)
+}
+
+/// The same when it is known what is in scope there.
+pub fn Code.symbol_in(c: Code, at: u64, mut cx: Context) -> Option<Symbol> {
+    let spot = c.spot(at)
+    if spot.in_string { return .None }
+    let here = spot.code(c)
+    let .Some(i) = here.name_at(spot.i, at) else { return .None }
+    here.symbol(i, mut cx)
+}
+
+/// The symbol that the name at token `i` stands for.
+pub fn Code.symbol(c: Code, i: u64, mut cx: Context) -> Option<Symbol> {
+    let t = c.ts[i]
+    let .Some(found) = c.meaning(i, mut cx) else { return .None }
+    .Some(Symbol { name: c.str(i).to_owned(), s: t.s, e: t.e, ..found })
+}
+
+priv fn Code.meaning(c: Code, i: u64, mut cx: Context) -> Option<Symbol> {
+    let ws = c.ws
+    let name = c.str(i)
+    if !c.hole && c.declared(c.ts[i].s) is .Some(own) { return .Some(own) }
+    let seen = cx.local(name)
+    let param = if seen is .Some(l) { l.param } else { false }
+    if !param && c.binder_at(c.ts[i].s, mut cx) is .Some(local) { return .Some(c.bound_symbol(i, local, mut cx)) }
+    if c.back(i, 1) is .Dot { return c.after_dot(i, mut cx) }
+
+    // `name:` in a struct literal, a pattern or a call.
+    let named = c.word(i + 1) is .Colon
+    let starts = c.back(i, 1) is .OpenBrace | .Comma | .OpenParen || c.is_first(i)
+    if starts && enclosing(c.ts, i) is .Some(b) && (named || c.word(b) is .OpenBrace) {
+        if c.literal_at(b, mut cx) is .Some(lit) {
+            let slots = ws.decl(lit.owner).slots(lit.variant)
+            if slots.find_index({ f => f.name == name }) is .Some(f) {
+                let local: Option<Local> = if named { .None } else if cx.local(name) is .Some(l) { .Some(l.to_owned()) } else { .None }
+                return .Some(Symbol { kind: .Field, owner: .Some(lit.owner), variant: lit.variant, field: .Some(f), ty: slots[f].ty.clone(), local })
+            }
+        }
+        if named && c.call_at(b, mut cx) is .Some(call) && call.callee.decl is .Some(id) {
+            let params = ws.decl(id).params
+            if params.find_index({ p => p.name == name }) is .Some(p) {
+                return .Some(Symbol { kind: .Param, decl: .Some(id), local: .Some(param_local(params[p])), ty: params[p].ty.clone() })
+            }
+        }
+    }
+
+    if cx.local(name) is .Some(l) { return .Some(Symbol { kind: .Local, ty: l.ty.clone(), local: .Some(l.to_owned()) }) }
+    if c.ts[i].word.is_keyword() {
+        if !(c.ts[i].word is .SelfType) { return .None }
+        let .Some(id) = ws.type_decl(cx.self_type, cx.site()) else { return .None }
+        return .Some(Symbol { kind: .Decl, decl: .Some(ws.canonical(id)) })
+    }
+    if cx.type_param(name) is .Some(p) { return .Some(Symbol { kind: .Builtin, ty: Type.named(name), type_param: .Some(p.to_owned()) }) }
+    if ws.resolve(name, cx.ns) is .Some(id) { return .Some(Symbol { kind: .Decl, decl: .Some(ws.canonical(id)) }) }
+    let spaces = ws.namespaces_of(name, cx.ns)
+    if spaces.len() > 0 { return .Some(Symbol { kind: .Namespace, full: spaces[0].clone() }) }
+    // `Some(v)` in a pattern.
+    if starts_upper(name) { c.variant_symbol(i, i, mut cx) } else { .None }
+}
+
+/// A name where it is bound. In `Line { id }` it is the field's too.
+priv fn Code.bound_symbol(c: Code, i: u64, move local: Local, mut cx: Context) -> Symbol {
+    let out = Symbol { kind: .Local, ty: local.ty.clone() }
+    if local.shorthand && !(c.word(i + 1) is .Colon) && enclosing(c.ts, i) is .Some(b) && c.literal_at(b, mut cx) is .Some(lit) {
+        out.owner = .Some(lit.owner)
+        out.variant = lit.variant
+        out.field = c.ws.decl(lit.owner).slots(lit.variant).find_index { f => f.name == c.str(i) }
+    }
+    out.local = .Some(local)
+    out
+}
+
+/// The variant that the name at `i` is, seen from the token at `from`.
+priv fn Code.variant_symbol(c: Code, i: u64, from: u64, mut cx: Context) -> Option<Symbol> {
+    let (owner, guess) = c.variant_owner(from, c.str(i), mut cx)
+    let .Some(id) = owner else { return .None }
+    .Some(Symbol { kind: .Variant, owner, variant: variant_of(c.ws.decl(id), c.str(i)), guess })
+}
+
+/// The meaning of a name behind a dot.
+priv fn Code.after_dot(c: Code, i: u64, mut cx: Context) -> Option<Symbol> {
+    let start = c.chain_start(i + 1)
+    if start + 1 >= i { return c.variant_symbol(i, i - 1, mut cx) }
+    if c.member(start, i, mut cx) is .Some(m) {
+        if m.variant is .Some(_) { return .Some(Symbol { kind: .Variant, owner: m.decl, variant: m.variant }) }
+        if m.field is .Some(_) { return .Some(Symbol { kind: .Field, owner: m.owner, field: m.field, ty: m.ty }) }
+        if m.decl is .Some(id) { return .Some(Symbol { kind: .Decl, decl: .Some(c.ws.canonical(id)) }) }
+        if !m.ty.is_unknown() || m.builtin { return .Some(Symbol { kind: .Builtin, ty: m.ty }) }
+    }
+    if !c.is_path(start, i) || cx.has(c.str(start)) { return .None }
+    let spaces = c.ws.namespaces_of(c.path(start, i + 1), cx.ns)
+    if spaces.len() > 0 { .Some(Symbol { kind: .Namespace, full: spaces[0].clone() }) } else { .None }
+}
+
+/// The name that the declaration around binds where a name starts at `s`.
+pub fn Code.binder_at(c: Code, s: u64, mut cx: Context) -> Option<Local> {
+    let .Some(id) = cx.decl else { return .None }
+    if cx.binders is .None { cx.binders = .Some(Code { ts: c.whole, hole: false, ..c }.binders_of(id)) }
+    let .Some(known) = cx.binders else { return .None }
+    if known.places.get_cloned(s) is .Some(i) { .Some(known.locals[i].clone()) } else { .None }
+}
+
+priv fn Code.binders_of(c: Code, id: DeclId) -> Binders {
+    let out = Binders { locals: [], places: [] }
+    for l in c.binders(id) {
+        if out.places.get_cloned(l.s) is .Some(i) {
+            if out.locals[i].ty.is_unknown() { out.locals[i] = l.clone() }
+        } else {
+            out.places.insert(l.s, out.locals.len())
+            out.locals.push(l.clone())
+        }
+    }
+    for i in 0..out.locals.len() {
+        for s in out.locals[i].also.clone() {
+            if !out.places.contains(s) { out.places.insert(s, i) }
+        }
+    }
+    out
+}
+
+/// The declaration, field, variant or parameter whose own name starts at `s`.
+priv fn Code.declared(c: Code, s: u64) -> Option<Symbol> {
+    let decls = c.ws.files[c.file].own()
+    for i in 0..decls.len() {
+        let d = decls[i]
+        if s < d.span.s || s > d.span.e { continue }
+        let id = DeclId { file: c.file, index: i }
+        if d.name_span.s == s && !(d.kind is .Impl | .Test | .Prop) { return .Some(Symbol { kind: .Decl, decl: .Some(id) }) }
+        if d.fields.find_index({ f => f.span.s == s }) is .Some(f) {
+            return .Some(Symbol { kind: .Field, owner: .Some(id), field: .Some(f), ty: d.fields[f].ty.clone() })
+        }
+        for v in 0..d.variants.len() {
+            if d.variants[v].span.s == s { return .Some(Symbol { kind: .Variant, owner: .Some(id), variant: .Some(v) }) }
+            let fields = d.variants[v].fields
+            if fields.find_index({ f => f.span.s == s }) is .Some(f) {
+                return .Some(Symbol { kind: .Field, owner: .Some(id), variant: .Some(v), field: .Some(f), ty: fields[f].ty.clone() })
+            }
+        }
+        if d.params.find_index({ p => p.span.s == s }) is .Some(p) {
+            return .Some(Symbol { kind: .Local, local: .Some(param_local(d.params[p])), ty: d.params[p].ty.clone() })
+        }
+    }
+    .None
+}
+
+/// The operation of a trait or service that this carries out in an `impl` or a `layer`.
+pub fn Workspace.operation(ws: Workspace, id: DeclId) -> Option<DeclId> {
+    let .Some(block) = ws.parent_of(id) else { return .None }
+    if !(ws.decl(block).kind is .Impl | .Layer) { return .None }
+    for name in ws.decl(block).serves {
+        if ws.resolve_from(name, ws.site_of(block)) is .Some(owner) && ws.named("${ws.decl(owner).full}.${ws.decl(id).short}") is .Some(op) { return .Some(op) }
+    }
+    .None
+}
+
+/// An impl's or layer's function stands for the trait's or service's own.
+pub fn Workspace.canonical(ws: Workspace, id: DeclId) -> DeclId { ws.operation(id) ?? id }
+
+/// Equal keys mean the same thing. What carries out an operation goes by the operation's name.
+pub fn Workspace.key_of(ws: Workspace, sym: Symbol, file: u64) -> str {
+    match sym.kind {
+        .Local => "local $file:${place_of(sym.local)}"
+        .Param => if sym.decl is .Some(id) { "local ${id.file}:${place_of(sym.local)}" } else { "" }
+        .Field => {
+            let .Some(id) = sym.owner else { return "" }
+            let d = ws.decl(id)
+            let of: str = if sym.variant is .Some(v) { d.variants[v].name.clone() } else { "" }
+            let name: str = if sym.field is .Some(f) { d.slots(sym.variant)[f].name.clone() } else { "" }
+            "field ${d.full}/$of/$name"
+        }
+        .Variant => {
+            let .Some(id) = sym.owner else { return "" }
+            let d = ws.decl(id)
+            "variant ${d.full}/${if sym.variant is .Some(v) { d.variants[v].name.clone() } else { "" }}"
+        }
+        .Decl => {
+            let .Some(own) = sym.decl else { return "" }
+            let id = ws.canonical(own)
+            let block: str = if ws.parent_of(id) is .Some(p) && ws.decl(p).kind is .Impl { "${ws.decl(p).full}/" } else { "" }
+            "decl ${ws.decl(id).kind.word()} $block${ws.decl(id).full}"
+        }
+        .Namespace => "namespace ${sym.full}"
+        .Builtin => ""
+    }
+}
+
+priv fn place_of(local: Option<Local>) -> u64 { if local is .Some(l) { l.s } else { 0 } }

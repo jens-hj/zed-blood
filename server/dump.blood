@@ -45,20 +45,7 @@ priv fn show_decls(mut out: std.bytes.Bytes, parsed: server.Parsed) {
         out.push_str("$kind ${m.name}|${m.src}|${m.toolchain}|${std.text.join(m.deps, ",")}|${std.text.join(m.members, ",")}\n")
     }
     for d in parsed.decls {
-        let kind = match d.kind {
-            .Fn => "fn"
-            .Struct => "struct"
-            .Enum => "enum"
-            .Const => "const"
-            .Type => "type"
-            .Trait => "trait"
-            .Impl => "impl"
-            .Service => "service"
-            .Layer => "layer"
-            .Bundle => "bundle"
-            .Test => "test"
-            .Prop => "prop"
-        }
+        let kind = d.kind.word()
         let parent: str = if d.parent is .Some(p) { parsed.decls[p].full.clone() } else { "" }
         let body: str = if d.body is .Some(b) { "${b.s}-${b.e}" } else { "" }
         out.push_str("$kind ${d.full} | ${d.owner} | ${d.short} | ${d.host} | ${d.ns} | $parent\n")
@@ -201,6 +188,192 @@ priv fn scopes(list: [str], skill: str) needs { std.sys.Fs, std.sys.Stdio, std.s
     std.sys.Stdio.eprintln("scopes ${(std.sys.Clock.now() - started) / 1_000_000} ms")
 }
 
+/// What every name in a program stands for.
+priv fn symbols(list: [str], skill: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let ws = load(list, skill)
+    let started = std.sys.Clock.now()
+    let out = std.bytes.Bytes.new()
+    for slot in 0..ws.files.len() {
+        if ws.files[slot].library || ws.files[slot].manifest is .Some(_) { continue }
+        let content = server.content_of(ws.files[slot].text)
+        let c = ws.code(slot, content)
+        out.push_str("=${ws.files[slot].path}\n")
+        let stops: Vec<u64> = [t.s + 1 for t in content.tokens if t.kind is .Name]
+        stops.append_copy([t.s + 1 for t in content.holes if t.kind is .Name])
+        stops.sort()
+        let from: u64 = 0
+        while from < stops.len() {
+            let id = c.decl_at(stops[from])
+            let to = from + 1
+            while to < stops.len() && c.decl_at(stops[to]) == id { to += 1 }
+            c.each_context(id, stops[from..to]) { o, mut cx =>
+                let found = c.symbol_in(o, mut cx)
+                out.push_str("${o - 1} ")
+                if found is .Some(s) {
+                    let what = match s.kind {
+                        .Local => "local"
+                        .Param => "param"
+                        .Field => "field"
+                        .Variant => "variant"
+                        .Decl => "decl"
+                        .Namespace => "namespace"
+                        .Builtin => "builtin"
+                    }
+                    let both: str = if s.kind is .Local && s.field is .Some(_) && s.owner is .Some(o) { " of ${ws.decl(o).full}" } else { "" }
+                    let local: str = if s.local is .Some(l) { " ${l.s} ${l.mode is .Plain} ${l.param}" } else { "" }
+                    let bounds: str = if s.type_param is .Some(p) { " <${std.text.join(p.bounds, "+")}>" } else { "" }
+                    let at_decl: str = if s.decl is .Some(d) { " ${at(ws, d)}" } else { "" }
+                    out.push_str("$what ${s.name} ${ws.key_of(s, slot).replace("local $slot:", "local ")} ${s.ty.to_text()} ${s.guess}$both$local$bounds$at_decl")
+                }
+                out.push_str("\n")
+            }
+            from = to
+        }
+        if out.len() > 1_000_000 {
+            std.sys.Stdio.write_out(out)?
+            out.clear()
+        }
+    }
+    std.sys.Stdio.write_out(out)?
+    std.sys.Stdio.eprintln("symbols ${(std.sys.Clock.now() - started) / 1_000_000} ms")
+}
+
+priv fn show_places(mut out: std.bytes.Bytes, what: str, ws: server.Workspace, places: [server.Place]) {
+    out.push_str("  $what")
+    for p in places { out.push_str(" ${std.path.file_name(ws.files[p.file].path) ?? ""}:${p.s}:${p.e}") }
+    out.push_str("\n")
+}
+
+priv fn show_outline(mut out: std.bytes.Bytes, o: server.Outline, depth: u64) {
+    for _ in 0..depth { out.push_str(" ") }
+    out.push_str("${o.kind} ${o.name} | ${o.detail} | ${o.span.s} ${o.span.e} ${o.name_span.s} ${o.name_span.e}\n")
+    for x in o.children { show_outline(mut out, x, depth + 1) }
+}
+
+/// What the editor shows at every `step`th name.
+priv fn answers(list: [str], skill: str, step: u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let ws = load(list, skill)
+    let started = std.sys.Clock.now()
+    let out = std.bytes.Bytes.new()
+    let nth: u64 = 0
+    for slot in 0..ws.files.len() {
+        if ws.files[slot].library || ws.files[slot].manifest is .Some(_) { continue }
+        ws.prepare(slot)
+        out.push_str("=${ws.files[slot].path}\n")
+        for o in server.document_symbols(ws, slot) { show_outline(mut out, o, 0) }
+        let lines = server.Lines.new(ws.files[slot].text)
+        for f in server.folds(ws, slot) { out.push_str("fold ${lines.line_of(f.s)} ${lines.line_of(f.e)} ${f.comment}\n") }
+        let stops: Vec<u64> = [t.s + 1 for t in ws.files[slot].content.tokens if t.kind is .Name]
+        stops.append_copy([t.s + 1 for t in ws.files[slot].content.holes if t.kind is .Name])
+        stops.sort()
+        for o in stops {
+            nth += 1
+            if nth % step != 0 { continue }
+            out.push_str("$o\n")
+            if server.hover(ws, slot, o) is .Some(h) {
+                out.push_str("  hover ${h.s} ${h.e} ${h.sure} ${if h.library is .Some(id) { at(ws, id) } else { "" }} ${std.json.encode(h.text)}\n")
+            }
+            show_places(mut out, "def", ws, server.definition(ws, slot, o))
+            show_places(mut out, "type", ws, server.type_definition(ws, slot, o))
+            show_places(mut out, "impl", ws, server.implementations(ws, slot, o))
+            out.push_str("  high")
+            for x in server.highlights(ws, slot, o) { out.push_str(" ${x.s}-${x.e}") }
+            out.push_str("\n")
+        }
+    }
+    std.sys.Stdio.write_out(out)?
+    std.sys.Stdio.eprintln("answers ${(std.sys.Clock.now() - started) / 1_000_000} ms")
+}
+
+/// Every use of the symbol at every `step`th name.
+priv fn uses(list: [str], skill: str, step: u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let ws = load(list, skill)
+    let started = std.sys.Clock.now()
+    let out = std.bytes.Bytes.new()
+    let nth: u64 = 0
+    let slowest: u64 = 0
+    for slot in 0..ws.files.len() {
+        if ws.files[slot].library || ws.files[slot].manifest is .Some(_) { continue }
+        ws.prepare(slot)
+        out.push_str("=${ws.files[slot].path}\n")
+        for t in ws.files[slot].content.code.clone() {
+            if !(t.kind is .Name) { continue }
+            nth += 1
+            if nth % step != 0 { continue }
+            out.push_str("${t.s}\n")
+            let .Some(search) = server.Search.at(ws, slot, t.s + 1) else { continue }
+            let from = std.sys.Clock.now()
+            while search.step(ws) {
+                let now = std.sys.Clock.now()
+                if now - from > slowest { slowest = now - from }
+                from = now
+            }
+            let sure = [f.place for f in search.sure]
+            let likely = [f.place for f in search.likely]
+            for places in [sure, likely, search.unsure.clone()] {
+                let sorted = [p for p in places]
+                sorted.sort_by { a, b => if a.file == b.file { a.s.cmp(b.s) } else { ws.files[a.file].path.cmp(ws.files[b.file].path) } }
+                show_places(mut out, "in", ws, sorted)
+            }
+            show_places(mut out, "all", ws, search.places(ws, false))
+        }
+    }
+    std.sys.Stdio.write_out(out)?
+    std.sys.Stdio.eprintln("uses ${(std.sys.Clock.now() - started) / 1_000_000} ms, longest step ${slowest / 1000} us")
+}
+
+/// Renames every `step`th name to one that is new, then to one that stands nearby.
+priv fn renames(list: [str], skill: str, step: u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let ws = load(list, skill)
+    let started = std.sys.Clock.now()
+    let out = std.bytes.Bytes.new()
+    let nth: u64 = 0
+    let slowest: u64 = 0
+    for slot in 0..ws.files.len() {
+        if ws.files[slot].library || ws.files[slot].manifest is .Some(_) { continue }
+        ws.prepare(slot)
+        out.push_str("=${ws.files[slot].path}\n")
+        let names = [t for t in ws.files[slot].content.code if t.kind is .Name]
+        for i in 0..names.len() {
+            nth += 1
+            if nth % step != 0 { continue }
+            let near = names[(i + 7) % names.len()]
+            let nearby = ws.files[slot].text[near.s..near.e].clone()
+            for to in ["zz_new", nearby] {
+                out.push_str("${names[i].s} $to")
+                match server.renamable(ws, slot, names[i].s + 1) {
+                    .Ok(r) => out.push_str(" ${r.s} ${r.e} ${r.name} ${r.everywhere}\n")
+                    .Err(why) => {
+                        out.push_str(" $why\n")
+                        continue
+                    }
+                }
+                let .Some(search) = server.Search.at(ws, slot, names[i].s + 1) else { continue }
+                while search.step(ws) {}
+                search.unsure = []
+                search.likely = []
+                let work = server.Renaming.new(ws, move search, to)
+                let from = std.sys.Clock.now()
+                while work.step(mut ws) {
+                    let now = std.sys.Clock.now()
+                    if now - from > slowest { slowest = now - from }
+                    from = now
+                }
+                match work.outcome {
+                    .Ok(all) => for x in all {
+                        out.push_str("  ${std.path.file_name(ws.files[x.file].path) ?? ""}")
+                        for e in x.edits { out.push_str(" ${e.s}:${e.e}:${e.text}") }
+                        out.push_str("\n")
+                    }
+                    .Err(why) => out.push_str("  $why\n")
+                }
+            }
+        }
+    }
+    std.sys.Stdio.write_out(out)?
+    std.sys.Stdio.eprintln("renames ${(std.sys.Clock.now() - started) / 1_000_000} ms, longest step ${slowest / 1000} us")
+}
+
 /// Reads files as one program, with the library it needs.
 priv fn load(list: [str], skill: str) -> server.Workspace needs { std.sys.Fs } {
     let ws = server.Workspace.new()
@@ -217,6 +390,10 @@ pub fn main() fails { std.sys.IoError } {
     provide { std.sys.Host } {
         let args = std.os.args()
         let list = std.sys.Fs.read_text(args[1]) ?? ""
+        if args[0] == "symbols" { return symbols(list.lines(), args[2])? }
+        if args[0] == "answers" { return answers(list.lines(), args[2], std.num.parse_u64(args[3]) ?? 1)? }
+        if args[0] == "uses" { return uses(list.lines(), args[2], std.num.parse_u64(args[3]) ?? 1)? }
+        if args[0] == "renames" { return renames(list.lines(), args[2], std.num.parse_u64(args[3]) ?? 1)? }
         if args[0] == "scopes" { return scopes(list.lines(), args[2])? }
         if args[0] == "index" { return index(list.lines(), args[2])? }
         let out = std.bytes.Bytes.new()

@@ -127,6 +127,24 @@ pub struct Parsed {
     pub manifest: Option<Manifest>
 }
 
+/// How the source writes it.
+pub fn DeclKind.word(k: DeclKind) -> str {
+    match k {
+        .Fn => "fn"
+        .Struct => "struct"
+        .Enum => "enum"
+        .Const => "const"
+        .Type => "type"
+        .Trait => "trait"
+        .Impl => "impl"
+        .Service => "service"
+        .Layer => "layer"
+        .Bundle => "bundle"
+        .Test => "test"
+        .Prop => "prop"
+    }
+}
+
 pub fn DeclKind.is_type(k: DeclKind) -> bool { k is .Struct | .Enum | .Type | .Trait | .Service }
 
 /// Whether this checks other code rather than being used by it.

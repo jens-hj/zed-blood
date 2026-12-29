@@ -1,0 +1,267 @@
+/// Finding every use of a symbol, a few milliseconds at a time.
+namespace server
+
+/// A use that we are sure of, or a likely one: a guess by its name alone.
+@derive(Copy)
+pub struct Found {
+    pub place: Place
+    /// `Line { id }`: the word is a field and a local at once.
+    pub both: bool = false
+    /// The declaration it stands for.
+    pub decl: Option<DeclId> = .None
+}
+
+/// The program may change in between: the search goes on with what is there then.
+pub struct Search {
+    pub name: str
+    /// Whether it stops before every file was seen. For the loop to set.
+    pub gave_up: bool = false
+    /// Names of which our index cannot tell whether they are uses. The loop may ask the compiler where each is defined.
+    pub unsure: Vec<Place> = []
+    pub sure: Vec<Found> = []
+    pub likely: Vec<Found> = []
+    pub symbol: Symbol
+    /// The file it was asked for in, and the change of the program it began at.
+    pub file: u64
+    pub changes: u64
+    priv key: str
+    /// Where the symbol is declared, and the full name of what declares it.
+    priv declared: Vec<Place>
+    full: str = ""
+    /// Of a parameter: the file it is in, and the function.
+    priv home: Option<u64> = .None
+    priv function: Option<Function> = .None
+    /// Files to look at, and those looked at with their version then.
+    priv queue: Vec<u64> = []
+    priv seen: Map<u64, u64> = []
+}
+
+/// A function whose parameter is looked for.
+priv struct Function {
+    short: str
+    span: Span
+}
+
+/// Nothing when no symbol stands there.
+pub fn Search.at(ws: Workspace, file: u64, at: u64) -> Option<Search> {
+    let .Some(c) = ws.open_code(file) else { return .None }
+    let .Some(sym) = c.symbol_at(at) else { return .None }
+    .Some(Search.new(ws, file, sym))
+}
+
+/// Uses of a declaration, asked for in a file.
+pub fn Search.of(ws: Workspace, file: u64, id: DeclId) -> Search {
+    let d = ws.decl(id)
+    Search.new(ws, file, Symbol { kind: .Decl, name: d.short.clone(), s: d.name_span.s, e: d.name_span.e, decl: .Some(id) })
+}
+
+priv fn Search.new(ws: Workspace, file: u64, move sym: Symbol) -> Search {
+    if sym.kind is .Decl && sym.decl is .Some(id) { sym.decl = .Some(ws.canonical(id)) }
+    let named: Option<DeclId> = if sym.kind is .Local { .None } else { first_known(sym.decl, sym.owner) }
+    let out = Search {
+        name: if sym.name.starts_with("r#") { sym.name[2..].clone() } else { sym.name.clone() },
+        file, changes: ws.changes, key: ws.key_of(sym, file), declared: definition_of(ws, file, sym),
+        full: if named is .Some(id) { ws.decl(id).full.clone() } else { "" }, symbol: sym,
+    }
+    if out.symbol.kind is .Param && out.symbol.decl is .Some(id) {
+        out.home = .Some(id.file)
+        out.function = .Some(Function { short: ws.decl(id).short.clone(), span: ws.decl(id).span })
+    } else if out.symbol.kind is .Local && out.symbol.local is .Some(l) {
+        out.home = .Some(file)
+        if l.param {
+            for d in ws.files[file].own() {
+                if d.params.any({ p => p.span.s == l.s }) {
+                    out.function = .Some(Function { short: d.short.clone(), span: d.span })
+                    break
+                }
+            }
+        }
+    }
+    if !out.key.is_empty() { out.queue = if out.symbol.in_one_file() { [file] } else { [i for i in 0..ws.files.len()] } }
+    out
+}
+
+/// Whether a symbol is known only where it is declared. A parameter is not: calls may name it.
+pub fn Symbol.in_one_file(sym: Symbol) -> bool { sym.kind is .Local && sym.local is .Some(l) && !l.param }
+
+/// How much text to look at in one step.
+const STEP: u64 = 150_000
+
+/// Goes on for a few milliseconds. False once there is nothing left to do.
+pub fn Search.step(mut search: Search, ws: Workspace) -> bool {
+    let spent: u64 = 0
+    while spent < STEP {
+        if search.queue.len() == 0 && !search.renew(ws) { return false }
+        let file = search.queue.pop() ?? search.file
+        if file < ws.files.len() { spent += search.look_in(ws, file) }
+    }
+    true
+}
+
+/// Queues what was typed or read since we looked. False when there is nothing.
+priv fn Search.renew(mut search: Search, ws: Workspace) -> bool {
+    if search.changes == ws.changes || search.key.is_empty() { return false }
+    search.changes = ws.changes
+    for i in 0..ws.files.len() {
+        if search.seen.get_cloned(i) == .Some(ws.files[i].version) || (search.symbol.in_one_file() && i != search.file) { continue }
+        search.unsure.retain { p => p.file != i }
+        search.sure.retain { f => f.place.file != i }
+        search.likely.retain { f => f.place.file != i }
+        search.queue.push(i)
+    }
+    search.queue.len() > 0
+}
+
+/// Every use in the file where the symbol was found, at once.
+pub fn Search.only_here(mut search: Search, ws: Workspace) {
+    search.queue = []
+    if !search.key.is_empty() { let _ = search.look_in(ws, search.file) }
+}
+
+/// Adds the uses in a file. Returns how much text that was, as far as work goes.
+priv fn Search.look_in(mut search: Search, ws: Workspace, file: u64) -> u64 {
+    let f = ws.files[file]
+    search.seen.insert(file, f.version)
+    if f.library || f.manifest is .Some(_) || !f.text.contains(search.name) { return f.text.len() / 50 + 1 }
+    let outside = search.home is .Some(home) && home != file
+    // A parameter is seen from outside only where a call names it: `f(count: 1)`.
+    if outside && !names_argument(f.text, search.name) { return f.text.len() / 50 + 1 }
+    ws.with_code(file) { c => search.look_at(c, outside) }
+    f.text.len()
+}
+
+/// Whether `name :` stands somewhere in a text.
+priv fn names_argument(text: str, name: str) -> bool {
+    let from: u64 = 0
+    while from < text.len() {
+        let at = std.text.find_from(text, name, from) ?? text.len()
+        if at >= text.len() { return false }
+        from = at + name.len()
+        if (at == 0 || !is_word_byte(text.byte(at - 1))) && colon_follows(text, from) { return true }
+    }
+    false
+}
+
+priv fn colon_follows(text: str, from: u64) -> bool {
+    let i = from
+    while i < text.len() && (text.byte(i) == ' ' || text.byte(i) == '\n' || text.byte(i) == '\t' || text.byte(i) == '\r') { i += 1 }
+    i < text.len() && text.byte(i) == ':'
+}
+
+priv fn Search.look_at(mut search: Search, c: Code, outside: bool) {
+    let within: Option<Span> = .None
+    if search.symbol.in_one_file() && search.symbol.local is .Some(l) && c.decl_at(l.s) is .Some(id) { within = .Some(c.ws.decl(id).span) }
+    let stops: Vec<u64> = []
+    for list in [c.tokens, c.holes] {
+        for t in list {
+            if !(t.kind is .Name) || !is_spelled(c.text[t.s..t.e], search.name) { continue }
+            if outside && !colon_follows(c.text, t.e) { continue }
+            if within is .Some(d) && (t.s < d.s || t.e > d.e) { continue }
+            stops.push(t.s + 1)
+        }
+    }
+    stops.sort()
+    c.each_symbol(stops) { at, spot, cx, sym => search.judge(c, at, spot, cx, sym) }
+}
+
+/// Whether a word is this name, plain or raw.
+pub fn is_spelled(word: str, name: str) -> bool { word == name || (word.starts_with("r#") && word[2..] == name) }
+
+/// The symbol at each of some offsets, sorted. Each declaration is walked once.
+pub fn Code.each_symbol(c: Code, stops: [u64], visit: (u64, Spot, Context, Option<Symbol>) -> ()) {
+    let from: u64 = 0
+    while from < stops.len() {
+        let id = c.decl_at(stops[from])
+        let to = from + 1
+        while to < stops.len() && c.decl_at(stops[to]) == id { to += 1 }
+        c.each_context(id, stops[from..to]) { at, mut cx =>
+            let spot = c.spot(at)
+            let here = spot.code(c)
+            let i = here.name_at(spot.i, at)
+            let sym: Option<Symbol> = if i is .Some(k) && !spot.in_string { here.symbol(k, mut cx) } else { .None }
+            visit(at, spot, cx, sym)
+        }
+        from = to
+    }
+}
+
+/// Decides about one name.
+priv fn Search.judge(mut search: Search, c: Code, at: u64, spot: Spot, cx: Context, sym: Option<Symbol>) {
+    if spot.in_string { return }
+    let here = spot.code(c)
+    let .Some(i) = here.name_at(spot.i, at) else { return }
+    let place = Place { file: c.file, s: here.ts[i].s, e: here.ts[i].e }
+    let .Some(s) = sym else {
+        if !here.ts[i].word.is_keyword() && search.is_plausible(here, i) { search.unsure.push(place) }
+        return
+    }
+    let both = s.local is .Some(_) && s.field is .Some(_)
+    if c.ws.key_of(s, c.file) == search.key {
+        let found = Found { place, both, decl: s.decl }
+        if s.guess { search.likely.push(found) } else { search.sure.push(found) }
+    } else if both && c.ws.key_of(Symbol { kind: if s.kind is .Field { .Local } else { .Field }, ..s.clone() }, c.file) == search.key {
+        // `Line { id }`: one word, two meanings.
+        search.sure.push(Found { place, both })
+    }
+}
+
+/// Whether a name without a known meaning could still be the symbol, judging by what stands around it.
+priv fn Search.is_plausible(search: Search, c: Code, i: u64) -> bool {
+    let dotted = c.back(i, 1) is .Dot
+    let named = c.word(i + 1) is .Colon
+    match search.symbol.kind {
+        .Local | .Param => {
+            if named {
+                // A field, unless it is an argument by name.
+                let .Some(f) = search.function else { return false }
+                return enclosing(c.ts, i) is .Some(b) && b > 0 && c.word(b) is .OpenParen && c.str(b - 1) == f.short
+            }
+            if dotted { return false }
+            let .Some(f) = search.function else { return true }
+            search.home == .Some(c.file) && f.span.s <= c.ts[i].s && c.ts[i].e <= f.span.e
+        }
+        .Field => dotted || named || c.back(i, 1) is .OpenBrace | .Comma
+        _ => true
+    }
+}
+
+/// Says where the compiler finds the definition of the unsure ones: one entry each, empty when it does not know.
+pub fn Search.settle(mut search: Search, ws: Workspace, defined: [Vec<Place>]) {
+    let rest: Vec<Place> = []
+    for i in 0..search.unsure.len() {
+        let u = search.unsure[i]
+        if i >= defined.len() || defined[i].len() == 0 {
+            rest.push(u)
+            continue
+        }
+        if defined[i].any({ p => search.is_declared_at(ws, p) }) { search.sure.push(Found { place: u, decl: search.symbol.decl }) }
+    }
+    search.unsure = rest
+}
+
+/// Whether the compiler means the declaration of our symbol.
+priv fn Search.is_declared_at(search: Search, ws: Workspace, p: Place) -> bool {
+    if p.file >= ws.files.len() || !search.declared.any({ t => t.file == p.file && p.s <= t.s }) { return false }
+    let own = ws.files[p.file].own()
+    let best: Option<u64> = .None
+    for i in 0..own.len() {
+        if own[i].span.s <= p.s && p.s <= own[i].span.e && !(best is .Some(b) && own[i].span.s < own[b].span.s) { best = .Some(i) }
+    }
+    best is .Some(i) && own[i].full == search.full
+}
+
+/// The uses to show, likely ones included. Without `declaration` the place that declares the symbol is left out.
+pub fn Search.places(search: Search, ws: Workspace, declaration: bool) -> Vec<Place> {
+    let own = if declaration { [] } else { definition_of(ws, search.file, search.symbol) }
+    let out = [f.place for f in search.sure]
+    for f in search.likely { out.push(f.place) }
+    out.retain { p => !own.any({ d => d.file == p.file && d.s == p.s }) }
+    out.sort_by { a, b => if a.file == b.file { a.s.cmp(b.s) } else { a.file.cmp(b.file) } }
+    out
+}
+
+pub fn highlights(ws: Workspace, file: u64, at: u64) -> Vec<Span> {
+    let .Some(search) = Search.at(ws, file, at) else { return [] }
+    search.only_here(ws)
+    [Span { s: p.s, e: p.e } for p in search.places(ws, true)]
+}

@@ -10,11 +10,10 @@ pub struct DeclId {
 }
 
 /// The tokens of a file. `code` is what `tokens` holds without comments; a string's `holes` are places in `holes`.
-@derive(Default)
 pub struct Content {
-    pub tokens: Vec<Token>
-    pub code: Vec<Token>
-    pub holes: Vec<Token>
+    pub tokens: Vec<Token> = []
+    pub code: Vec<Token> = []
+    pub holes: Vec<Token> = []
 }
 
 /// What was on disk when a file was read.
@@ -32,12 +31,15 @@ pub struct SourceFile {
     pub open: bool = false
     pub stamp: Option<Stamp> = .None
     pub text: str = ""
+    /// The change of the program that brought it in.
+    pub version: u64 = 0
     /// The declarations it writes, then those its derives write.
     pub decls: Vec<Decl> = []
     pub written: u64 = 0
     pub manifest: Option<Manifest> = .None
     /// The tokens, while someone needs them. See `Workspace.prepare`.
-    pub content: Option<Content> = .None
+    pub content: Content = Content {}
+    pub is_ready: bool = false
 }
 
 /// Where a name stands, for what it means depends on that: in a namespace of the source, or on something of the library.
@@ -80,6 +82,8 @@ pub struct Workspace {
     priv children: Map<str, Set<str>>
     priv impls: Vec<DeclId>
     priv enums: Vec<DeclId>
+    /// The enums that have a variant of a name.
+    priv variants: Map<str, Vec<DeclId>>
     priv failing: Map<str, Failing>
     /// Dotted names that are full paths unless there is a type to host them, by that type's full name.
     priv guests: Map<str, Vec<DeclId>>
@@ -94,7 +98,7 @@ pub struct Workspace {
 pub fn Workspace.new() -> Workspace {
     Workspace {
         files: [], by_path: [], skipped: [], changes: 0, free: [], names: [], by_owner: [], by_short: [], children: [],
-        impls: [], enums: [], failing: [], guests: [], packages: [], stale: false, impls_of: [], failures: [],
+        impls: [], enums: [], variants: [], failing: [], guests: [], packages: [], stale: false, impls_of: [], failures: [],
     }
 }
 
@@ -134,13 +138,14 @@ pub fn read_source(path: str, move text: str, open: bool, stamp: Option<Stamp>) 
     for i in 0..written {
         if decls[i].kind is .Struct && decls[i].derives.contains("sql.Table") { decls.append_move(table_functions(decls[i])) }
     }
-    let content: Option<Content> = if open { .Some(Content { tokens, code, holes }) } else { .None }
-    SourceFile { path: "$path", open, stamp, text: kept, decls, written, manifest, content }
+    let content = if open { Content { tokens, code, holes } } else { Content {} }
+    SourceFile { path: "$path", open, stamp, text: kept, decls, written, manifest, content, is_ready: open }
 }
 
 /// Puts a parsed file in the place of what was there.
 pub fn Workspace.put(mut ws: Workspace, move file: SourceFile) {
     ws.changes += 1
+    file.version = ws.changes
     let slot = ws.by_path.get_cloned_str(file.path) ?? ws.free.pop() ?? ws.files.len()
     if slot == ws.files.len() {
         ws.by_path.insert(file.path.clone(), slot)
@@ -150,6 +155,14 @@ pub fn Workspace.put(mut ws: Workspace, move file: SourceFile) {
         ws.by_path.insert(file.path.clone(), slot)
         ws.files[slot] = move file
     }
+    ws.link(slot)
+}
+
+/// Puts a parsed file in a place and hands out what was there. This is for a look at what would be: nobody hears of it, and
+/// who does it has to undo it.
+pub fn Workspace.exchange(mut ws: Workspace, slot: u64, mut file: SourceFile) {
+    ws.unlink(slot)
+    std.mem.swap(mut ws.files[slot], mut file)
     ws.link(slot)
 }
 
@@ -166,7 +179,9 @@ pub fn Workspace.remove(mut ws: Workspace, path: str) {
 
 /// Makes sure that the tokens of a file are at hand.
 pub fn Workspace.prepare(mut ws: Workspace, slot: u64) {
-    if ws.files[slot].content is .None { ws.files[slot].content = .Some(content_of(ws.files[slot].text)) }
+    if ws.files[slot].is_ready { return }
+    ws.files[slot].content = content_of(ws.files[slot].text)
+    ws.files[slot].is_ready = true
 }
 
 pub fn content_of(text: str) -> Content {
@@ -235,13 +250,28 @@ priv fn Workspace.link(mut ws: Workspace, slot: u64) {
     }
 }
 
+/// A list may hold thousands of others, so each is gone through once.
 priv fn Workspace.unlink(mut ws: Workspace, slot: u64) {
-    for i in 0..ws.files[slot].decls.len() {
-        let id = DeclId { file: slot, index: i }
-        let host = ws.files[slot].decls[i].host.clone()
-        if !ws.files[slot].library && !host.is_empty() { drop_from(mut ws.guests, host, id) }
-        ws.leave(id)
+    let owners: Set<str> = []
+    let shorts: Set<str> = []
+    let variants: Set<str> = []
+    let hosts: Set<str> = []
+    let f = ws.files[slot]
+    for d in f.decls {
+        if !f.library && !d.host.is_empty() { let _ = hosts.insert(d.host.clone()) }
+        if d.kind is .Impl { ws.stale = true }
+        if d.kind is .Impl || !is_named(f, d) { continue }
+        let _ = owners.insert(d.owner.clone())
+        let _ = shorts.insert(d.short.clone())
+        if d.kind is .Enum { for v in d.variants { let _ = variants.insert(v.name.clone()) } }
     }
+    for key in owners.items_view() { drop_from(mut ws.by_owner, key) { x => x.file == slot } }
+    for key in shorts.items_view() { drop_from(mut ws.by_short, key) { x => x.file == slot } }
+    for key in variants.items_view() { drop_from(mut ws.variants, key) { x => x.file == slot } }
+    for key in hosts.items_view() { drop_from(mut ws.guests, key) { x => x.file == slot } }
+    ws.impls.retain { x => x.file != slot }
+    ws.enums.retain { x => x.file != slot }
+    for i in 0..ws.files[slot].decls.len() { ws.drop_name(DeclId { file: slot, index: i }) }
     let dir = dir_of(ws.files[slot].path)
     if ws.packages.get_cloned_str(dir) is .Some(p) && p == slot { let _ = ws.packages.remove(dir) }
 }
@@ -254,10 +284,10 @@ priv fn means_type(names: Map<str, Vec<Entry>>, full: str) -> bool {
 /// Which of the declarations of a name it means.
 priv fn top_of(list: Vec<Entry>) -> u64 { list.find_index({ e => !e.library }) ?? 0 }
 
-priv fn drop_from(mut map: Map<str, Vec<DeclId>>, key: str, id: DeclId) {
+priv fn drop_from(mut map: Map<str, Vec<DeclId>>, key: str, goes: DeclId -> bool) {
     let empty = false
     let _ = map.modify(key) { mut list =>
-        list.retain { x => x != id }
+        list.retain { x => !goes(x) }
         empty = list.is_empty()
     }
     if empty { let _ = map.remove(key) }
@@ -278,25 +308,35 @@ priv fn Workspace.enter(mut ws: Workspace, id: DeclId) {
     if !ws.names.contains(full) { ws.add_child(full) }
     ws.by_owner.push_entry(d.owner.clone(), id)
     ws.by_short.push_entry(d.short.clone(), id)
-    if kind is .Enum { ws.enums.push(id) }
+    if kind is .Enum {
+        ws.enums.push(id)
+        for name in [v.name.clone() for v in ws.decl(id).variants] { ws.variants.push_entry(name.clone(), id) }
+    }
     ws.count_failures(id, true)
     ws.names.push_entry(full.clone(), Entry { id, kind, library })
     if kind.is_type() { ws.type_changed(full) }
 }
 
+/// The reverse of `enter`, for something that is not an impl.
 priv fn Workspace.leave(mut ws: Workspace, id: DeclId) {
+    let owner = ws.decl(id).owner.clone()
+    let short = ws.decl(id).short.clone()
+    drop_from(mut ws.by_owner, owner) { x => x == id }
+    drop_from(mut ws.by_short, short) { x => x == id }
+    if ws.decl(id).kind is .Enum {
+        ws.enums.retain { x => x != id }
+        for name in [v.name.clone() for v in ws.decl(id).variants] { drop_from(mut ws.variants, name) { x => x == id } }
+    }
+    ws.drop_name(id)
+}
+
+/// Forgets what a full name means.
+priv fn Workspace.drop_name(mut ws: Workspace, id: DeclId) {
     let f = ws.files[id.file]
     let d = f.decls[id.index]
-    if d.kind is .Impl {
-        ws.impls.retain { x => x != id }
-        ws.stale = true
-        return
-    }
-    if !is_named(f, d) { return }
+    if d.kind is .Impl || !is_named(f, d) { return }
     let full = d.full.clone()
     let kind = d.kind
-    let owner = d.owner.clone()
-    let short = d.short.clone()
     let gone = false
     let _ = ws.names.modify(full) { mut list =>
         list.retain { e => e.id != id }
@@ -306,9 +346,6 @@ priv fn Workspace.leave(mut ws: Workspace, id: DeclId) {
         let _ = ws.names.remove(full)
         ws.drop_child(full)
     }
-    drop_from(mut ws.by_owner, owner, id)
-    drop_from(mut ws.by_short, short, id)
-    if kind is .Enum { ws.enums.retain { x => x != id } }
     ws.count_failures(id, false)
     if kind.is_type() { ws.type_changed(full) }
 }
@@ -394,7 +431,7 @@ pub fn Workspace.settle(mut ws: Workspace) {
     let impls_of: Map<str, Vec<DeclId>> = Map.new()
     for id in ws.impls {
         let head = ws.head(ws.decl(id).ty, ws.site_of(id))
-        if !head.is_empty() { impls_of.push_entry(head, id) }
+        if !head.is_empty() { impls_of.push_entry("$head", id) }
     }
     ws.impls_of = impls_of
     let failures: Vec<DeclId> = []
@@ -415,10 +452,14 @@ pub fn Workspace.named(ws: Workspace, full: str) -> Option<DeclId> {
 }
 
 /// What belongs to a type or a namespace.
-pub fn Workspace.owned_by(ws: Workspace, owner: str) -> Vec<DeclId> { ws.by_owner.get_cloned_str(owner) ?? [] }
+pub fn Workspace.owned_by(ws: Workspace, owner: str) -> [DeclId] {
+    if ws.by_owner.get_view_str(owner) is .Some(list) { list[..] } else { ws.failures[..0] }
+}
 
 /// Every declaration whose last name this is.
-pub fn Workspace.with_short(ws: Workspace, short: str) -> Vec<DeclId> { ws.by_short.get_cloned_str(short) ?? [] }
+pub fn Workspace.with_short(ws: Workspace, short: str) -> [DeclId] {
+    if ws.by_short.get_view_str(short) is .Some(list) { list[..] } else { ws.failures[..0] }
+}
 
 /// The names right below a namespace or type, "" for the top. Some are mere namespaces.
 pub fn Workspace.below(ws: Workspace, name: str) -> [str] {
@@ -444,12 +485,27 @@ pub fn Workspace.known_enums(ws: Workspace) -> Vec<DeclId> {
     out
 }
 
+/// The only enum with such a variant, if there is one. `Option` and the prelude's others count, the rest of the library
+/// does not.
+pub fn Workspace.enum_with(ws: Workspace, variant: str) -> Option<DeclId> {
+    let only: Option<DeclId> = .None
+    let .Some(all) = ws.variants.get_view_str(variant) else { return .None }
+    for id in all {
+        let full: view str = ws.decl(id).full
+        let counts = !ws.is_library(id) || full == "std.Option" || full == "std.Result" || full == "std.Ordering"
+        if !counts || ws.named(full) != .Some(id) || only == .Some(id) { continue }
+        if only is .Some(_) { return .None }
+        only = .Some(id)
+    }
+    only
+}
+
 /// The types that some function already fails with.
 pub fn Workspace.known_failures(ws: Workspace) -> [DeclId] { ws.failures }
 
 /// What a dotted name means inside namespace `ns`: something of `ns` itself, a full path, or a prelude name.
-pub fn Workspace.resolve(ws: Workspace, written: str, ns: str) -> Option<DeclId> {
-    let name = written.replace("r#", "")
+pub fn Workspace.resolve(ws: Workspace, name: str, ns: str) -> Option<DeclId> {
+    if name.contains("r#") { return ws.resolve(name.replace("r#", ""), ns) }
     if !ns.is_empty() && ws.named("$ns.$name") is .Some(own) { return .Some(own) }
     if ws.named(name) is .Some(direct) { return .Some(direct) }
     let dot = std.text.find_byte_in(name, 0, name.len(), '.')
@@ -460,10 +516,10 @@ pub fn Workspace.resolve(ws: Workspace, written: str, ns: str) -> Option<DeclId>
 /// The same for a name that stands somewhere.
 pub fn Workspace.resolve_from(ws: Workspace, name: str, site: Site) -> Option<DeclId> {
     if !site.library { return ws.resolve(name, site.scope) }
-    let plain = name.replace("r#", "")
+    if name.contains("r#") { return ws.resolve_from(name.replace("r#", ""), site) }
     let scope: view str = site.scope
     while !scope.is_empty() {
-        if ws.named("$scope.$plain") is .Some(found) { return .Some(found) }
+        if ws.named("$scope.$name") is .Some(found) { return .Some(found) }
         scope = split_name(scope).0
     }
     ws.resolve(name, "")
@@ -510,28 +566,35 @@ pub fn is_scalar(name: str) -> bool {
 }
 
 /// The canonical name of a type's constructor: `std.Vec`, `demo.Line`, `str`, `[]`, or "".
-pub fn Workspace.head(ws: Workspace, t: Type, site: Site) -> str {
+pub fn Workspace.head(ws: Workspace, t: Type, site: Site) -> view str {
     if t.shape is .Slice { return "[]" }
-    if t.name.is_empty() || is_scalar(t.name) { return "${t.name}" }
-    if ws.resolve_from(t.name, site) is .Some(id) { "${ws.decl(id).full}" } else { "${t.name}" }
+    if t.name.is_empty() || is_scalar(t.name) { return t.name }
+    let .Some(id) = ws.resolve_from(t.name, site) else { return t.name }
+    ws.files[id.file].decls[id.index].full
 }
 
 /// Collects methods, of which the first of a name counts.
 priv struct Methods {
-    found: Vec<DeclId>
-    seen: Set<str>
+    found: Vec<DeclId> = []
+    seen: Set<str> = []
+    /// Only the one of this name, unless empty.
+    name: str = ""
+}
+
+/// Whether it matters what else this declaration is like.
+priv fn Methods.wants(out: Methods, d: Decl) -> bool {
+    d.kind is .Fn && d.params.len() > 0 && (out.name.is_empty() || (d.short == out.name && out.found.len() == 0))
 }
 
 priv fn add_method(ws: Workspace, mut out: Methods, id: DeclId) {
-    let d = ws.decl(id)
-    if d.kind is .Fn && d.params.len() > 0 && out.seen.insert(d.short.clone()) { out.found.push(id) }
+    if !out.name.is_empty() || out.seen.insert(ws.decl(id).short.clone()) { out.found.push(id) }
 }
 
 /// The functions of `owner` that can be called on a value: `Status.parse(text: str)` belongs to the type but cannot.
 priv fn add_owned(ws: Workspace, mut out: Methods, owner: str, head: str) {
     for id in ws.owned_by(owner) {
         let d = ws.decl(id)
-        if d.params.len() == 0 || d.params[0].ty.is_unknown() { continue }
+        if !out.wants(d) || d.params[0].ty.is_unknown() { continue }
         let first = d.params[0].ty
         if first.name == "Self" || ws.head(first, ws.site_of(id)) == head { add_method(ws, mut out, id) }
     }
@@ -541,7 +604,7 @@ priv fn add_owned(ws: Workspace, mut out: Methods, owner: str, head: str) {
 priv fn add_module(ws: Workspace, mut out: Methods, module: str, fits: Type -> bool) {
     for id in ws.owned_by(module) {
         let d = ws.decl(id)
-        if d.kind is .Fn && d.params.len() > 0 && fits(d.params[0].ty) { add_method(ws, mut out, id) }
+        if out.wants(d) && fits(d.params[0].ty) { add_method(ws, mut out, id) }
     }
 }
 
@@ -559,17 +622,21 @@ priv fn fits_item(slice: Type, item: Option<Type>) -> bool {
 
 /// The method of this name, as the first of `methods` that has it.
 pub fn Workspace.method(ws: Workspace, t: Type, site: Site, name: str) -> Option<DeclId> {
-    for id in ws.methods(t, site) {
-        if ws.decl(id).short == name { return .Some(id) }
-    }
-    .None
+    let out = Methods { name: "$name" }
+    ws.add_methods(mut out, t, site)
+    if out.found.len() > 0 { .Some(out.found[0]) } else { .None }
 }
 
 /// Functions callable as `value.name(...)` on a type whose names stand at `site`. The caller knows what `Self` is.
 pub fn Workspace.methods(ws: Workspace, t: Type, site: Site) -> Vec<DeclId> {
+    let out = Methods {}
+    ws.add_methods(mut out, t, site)
+    out.found
+}
+
+priv fn Workspace.add_methods(ws: Workspace, mut out: Methods, t: Type, site: Site) {
     let head = ws.head(t, site)
-    let out = Methods { found: [], seen: Set.new() }
-    if head.is_empty() { return [] }
+    if head.is_empty() { return }
     let item: Option<Type> = if t.parts.len() > 0 && t.shape is .Slice | .Path { .Some(t.parts[0].clone()) } else { .None }
     let bytes = item is .Some(x) && is_byte(x)
     match head {
@@ -597,7 +664,6 @@ pub fn Workspace.methods(ws: Workspace, t: Type, site: Site) -> Vec<DeclId> {
         }
     }
     if head == "std.Vec" || head == "buf" { ws.add_slice(mut out, item, bytes) }
-    out.found
 }
 
 priv fn Workspace.add_slice(ws: Workspace, mut out: Methods, item: Option<Type>, bytes: bool) {

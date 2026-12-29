@@ -2,7 +2,6 @@
 namespace server
 
 /// Tokens, and what it takes to make sense of them.
-@derive(Copy)
 pub struct Code {
     pub ws: view Workspace
     pub file: u64
@@ -10,10 +9,31 @@ pub struct Code {
     /// Those of the file, or only the ones in the holes of a string.
     pub ts: [Token]
     pub hole: bool = false
+    /// The code of the file, all its tokens including comments, and the ones in holes.
+    pub whole: [Token]
+    pub tokens: [Token]
+    pub holes: [Token]
 }
 
 /// The code of a file. See `Workspace.prepare`.
-pub fn Workspace.code(ws: Workspace, file: u64, content: Content) -> Code { Code { ws, file, text: ws.files[file].text, ts: content.code } }
+pub fn Workspace.code(ws: Workspace, file: u64, content: Content) -> Code {
+    Code { ws, file, text: ws.files[file].text, ts: content.code, whole: content.code, tokens: content.tokens, holes: content.holes }
+}
+
+/// The code of a file that is at hand. See `Workspace.prepare`.
+pub fn Workspace.open_code(ws: Workspace, file: u64) -> Option<Code> {
+    if ws.files[file].is_ready { .Some(ws.code(file, ws.files[file].content)) } else { .None }
+}
+
+/// Shows a file's code to somebody, whether its tokens are at hand or not.
+pub fn Workspace.with_code(ws: Workspace, file: u64, look: Code -> ()) {
+    if ws.files[file].is_ready {
+        look(ws.code(file, ws.files[file].content))
+    } else {
+        let content = content_of(ws.files[file].text)
+        look(ws.code(file, content))
+    }
+}
 
 @inline
 pub fn Code.word(c: Code, i: u64) -> Word { word_at(c.ts, i) }

@@ -1,0 +1,272 @@
+/// Where things are declared, and what a file or a program holds.
+namespace server
+
+/// What our own index can say about the name at an offset.
+pub fn hover(ws: Workspace, file: u64, at: u64) -> Option<Hover> {
+    let .Some(c) = ws.open_code(file) else { return .None }
+    let .Some(sym) = c.symbol_at(at) else { return .None }
+    let out = Hover { s: sym.s, e: sym.e, text: "", sure: true }
+    match sym.kind {
+        .Local | .Param => if sym.local is .Some(l) {
+            let ty: str = if l.ty.is_unknown() { "" } else { ": ${type_text(if l.ty.mode == l.mode { l.ty.with_mode(.Plain) } else { l.ty.clone() })}" }
+            let mode = if !l.param { "let " } else if l.mode is .View { "" } else { l.mode.prefix() }
+            out.text = markdown("$mode${sym.name}$ty", if l.param { "Parameter" } else { "" })
+        }
+        .Field => if sym.owner is .Some(id) && sym.field is .Some(f) { out.text = field_hover(ws.decl(id), sym.variant, f, sym.ty) }
+        .Variant => if sym.owner is .Some(id) && sym.variant is .Some(v) {
+            let d = ws.decl(id)
+            out.text = markdown("${d.full}.${d.variants[v].text}", d.variants[v].doc)
+        }
+        .Namespace => out.text = markdown("namespace ${sym.full}", "")
+        .Builtin => if sym.type_param is .Some(p) {
+            out.text = markdown("<${p.name}${if p.bounds.is_empty() { "" } else { ": ${std.text.join(p.bounds, " + ")}" }}>", "Type parameter")
+        } else {
+            out.text = markdown("${sym.name}: ${type_text(sym.ty)}", "")
+            out.sure = false
+        }
+        .Decl => if sym.decl is .Some(id) {
+            out.text = documentation(ws, id, "")
+            out.sure = false
+            if ws.is_library(id) { out.library = .Some(id) }
+        }
+    }
+    .Some(out)
+}
+
+priv fn field_hover(d: Decl, variant: Option<u64>, field: u64, ty: Type) -> str {
+    let f = d.slots(variant)[field]
+    let of: str = if variant is .Some(v) { "${d.full}.${d.variants[v].name}" } else { d.full.clone() }
+    let written = type_text(f.ty)
+    let notes: Vec<str> = ["Field of `$of`"]
+    let generic = written.contains("<") || (starts_upper(written) && !written.contains(".") && units(written, 0, written.len()) <= 2)
+    if generic && !ty.is_unknown() && !f.ty.is_unknown() && type_text(ty) != written { notes.push("Here: `${type_text(ty)}`") }
+    if !f.doc.is_empty() { notes.push(f.doc.clone()) }
+    markdown(if f.text.contains(":") { one_line(f.text) } else { "${f.name}: $written" }, std.text.join(notes, "\n\n"))
+}
+
+// Places
+
+/// A piece of a declaration's file. Of a library item only its line is known.
+pub fn Workspace.place_in(ws: Workspace, id: DeclId, span: Span) -> Place {
+    if ws.decl(id).line is .Some(line) { Place { file: id.file, s: line, e: line } } else { Place { file: id.file, s: span.s, e: span.e } }
+}
+
+/// Where a declaration's name stands.
+pub fn Workspace.place_of(ws: Workspace, id: DeclId) -> Place { ws.place_in(id, ws.decl(id).name_span) }
+
+pub fn definition(ws: Workspace, file: u64, at: u64) -> Vec<Place> {
+    let .Some(c) = ws.open_code(file) else { return [] }
+    if c.symbol_at(at) is .Some(sym) { definition_of(ws, file, sym) } else { [] }
+}
+
+/// The places where a symbol of a file is declared.
+pub fn definition_of(ws: Workspace, file: u64, sym: Symbol) -> Vec<Place> {
+    match sym.kind {
+        .Local => if sym.local is .Some(l) { return [Place { file, s: l.s, e: l.e }] }
+        .Param => if sym.local is .Some(l) && sym.decl is .Some(id) { return [Place { file: id.file, s: l.s, e: l.e }] }
+        .Field => if sym.owner is .Some(id) && sym.field is .Some(f) { return [ws.place_in(id, ws.decl(id).slots(sym.variant)[f].span)] }
+        .Variant => if sym.owner is .Some(id) && sym.variant is .Some(v) { return [ws.place_in(id, ws.decl(id).variants[v].span)] }
+        .Decl => if sym.decl is .Some(id) { return [ws.place_of(id)] }
+        .Namespace => return namespace_places(ws, sym.full)
+        .Builtin => {}
+    }
+    []
+}
+
+/// The first item of each file that is in a namespace, of at most 50 files.
+priv fn namespace_places(ws: Workspace, full: str) -> Vec<Place> {
+    let out: Vec<Place> = []
+    for i in 0..ws.files.len() {
+        if ws.files[i].library || out.len() == 50 { continue }
+        let own = ws.files[i].own()
+        if own.find_index({ d => is_within(d.ns, full) || is_within(d.owner, full) }) is .Some(k) { out.push(ws.place_of(DeclId { file: i, index: k })) }
+    }
+    out
+}
+
+/// Whether a full name is `outer` or something in it.
+pub fn is_within(name: str, outer: str) -> bool { name.starts_with(outer) && (name.len() == outer.len() || name.byte(outer.len()) == '.') }
+
+/// The declaration of the type that the name at an offset has.
+pub fn type_definition(ws: Workspace, file: u64, at: u64) -> Vec<Place> {
+    let .Some(c) = ws.open_code(file) else { return [] }
+    let cx = c.context(at)
+    let .Some(sym) = c.symbol_in(at, mut cx) else { return [] }
+    let ty = sym.ty.clone()
+    let site = cx.site()
+    if ty.is_unknown() && sym.kind is .Decl && sym.decl is .Some(id) {
+        let d = ws.decl(id)
+        ty = if d.ret.is_unknown() { d.ty.clone() } else { d.ret.clone() }
+        site = ws.site_of(id)
+    }
+    if sym.kind is .Variant && sym.owner is .Some(id) { ty = Type.named(ws.decl(id).full) }
+    if sym.kind is .Field && !ty.name.contains(".") && sym.owner is .Some(id) { site = ws.site_of(id) }
+    if inner_decl(ws, ty, site, cx.site()) is .Some(id) { [ws.place_of(id)] } else { [] }
+}
+
+pub fn first_known(a: Option<DeclId>, b: Option<DeclId>) -> Option<DeclId> { if a is .None { b } else { a } }
+
+/// `Option<Line>` and `[Line]` lead to `Line`: the first type of the source in it, else the outermost of the library.
+priv fn inner_decl(ws: Workspace, ty: Type, site: Site, other: Site) -> Option<DeclId> {
+    let found = first_known(ws.type_decl(ty, site), ws.type_decl(ty, other))
+    if found is .Some(id) && !ws.is_library(id) { return found }
+    if ty.shape is .Path | .Tuple | .Slice {
+        for part in ty.parts {
+            if inner_decl(ws, part, site, other) is .Some(id) && !ws.is_library(id) { return .Some(id) }
+        }
+    }
+    found
+}
+
+pub fn implementations(ws: Workspace, file: u64, at: u64) -> Vec<Place> {
+    let .Some(c) = ws.open_code(file) else { return [] }
+    let .Some(sym) = c.symbol_at(at) else { return [] }
+    let .Some(id) = sym.decl else { return [] }
+    if !(sym.kind is .Decl) { return [] }
+    let out: Vec<Place> = []
+    for x in implementing(ws, id) {
+        let p = ws.place_of(x)
+        if ws.decl(x).kind is .Impl { p.e = p.s + 4 }
+        out.push(p)
+    }
+    out
+}
+
+/// Impls of a trait or a type, layers of a service, or the bodies of one function in them.
+pub fn implementing(ws: Workspace, id: DeclId) -> Vec<DeclId> {
+    let d = ws.decl(id)
+    let out: Vec<DeclId> = []
+    let whole = d.kind is .Trait | .Service
+    let owner: Option<DeclId> = if whole { .Some(id) } else { ws.named(d.owner) }
+    for i in 0..ws.files.len() {
+        if ws.files[i].library { continue }
+        let own = ws.files[i].own()
+        for k in 0..own.len() {
+            let x = DeclId { file: i, index: k }
+            if !(own[k].kind is .Impl | .Layer) { continue }
+            if d.kind is .Struct | .Enum {
+                if own[k].kind is .Impl && ws.head(own[k].ty, ws.site_of(x)) == d.full { out.push(x) }
+                continue
+            }
+            if owner is .None || !own[k].serves.any({ name => ws.resolve_from(name, ws.site_of(x)) == owner }) { continue }
+            if whole {
+                out.push(x)
+                continue
+            }
+            for m in 0..own.len() {
+                if own[m].parent == .Some(k) && own[m].short == d.short { out.push(DeclId { file: i, index: m }) }
+            }
+        }
+    }
+    out
+}
+
+// What a file and a program hold
+
+/// The protocol's number for a kind of declaration.
+priv fn symbol_number(kind: DeclKind) -> u8 {
+    match kind {
+        .Fn => 12
+        .Struct => 23
+        .Enum => 10
+        .Trait | .Service => 11
+        .Layer => 5
+        .Bundle => 4
+        .Const => 14
+        .Type => 26
+        .Impl => 19
+        .Test | .Prop => 24
+    }
+}
+
+pub fn document_symbols(ws: Workspace, file: u64) -> Vec<Outline> {
+    let own = ws.files[file].own()
+    let order = [i for i in 0..own.len()]
+    order.sort_by { a, b => own[a].span.s.cmp(own[b].span.s) }
+    // What is in each item, in order.
+    let inside: Vec<Vec<u64>> = [[] for _ in 0..own.len()]
+    for i in order {
+        if own[i].parent is .Some(p) { inside[p].push(i) }
+    }
+    [outline(own, i, inside) for i in order if own[i].parent is .None]
+}
+
+priv fn outline(own: [Decl], i: u64, inside: [Vec<u64>]) -> Outline {
+    let d = own[i]
+    let children = [outline_entry(f, 8) for f in d.fields]
+    for v in d.variants { children.push(Outline { name: v.name.clone(), detail: "", kind: 22, span: v.span, name_span: v.span }) }
+    for k in inside[i] { children.push(outline(own, k, inside)) }
+    Outline {
+        name: d.name.clone(),
+        detail: if d.kind is .Fn { "(${std.text.join([p.name.clone() for p in d.params], ", ")})" } else { d.kind.word() },
+        kind: symbol_number(d.kind), span: d.span, name_span: Span { s: d.name_span.s, e: std.num.min(d.name_span.e, d.span.e) }, children,
+    }
+}
+
+priv fn outline_entry(f: Slot, kind: u8) -> Outline {
+    Outline { name: f.name.clone(), detail: if f.ty.is_unknown() { "" } else { type_text(f.ty) }, kind, span: f.span, name_span: f.span }
+}
+
+/// The protocol's number for what a match is.
+pub fn Match.number(m: Match, ws: Workspace) -> u8 { symbol_number(ws.decl(m.id).kind) }
+
+pub fn workspace_symbols(ws: Workspace, query: str) -> Vec<Match> {
+    let wanted = query.lower()
+    let out: Vec<Match> = []
+    for i in 0..ws.files.len() {
+        if ws.files[i].library { continue }
+        let own = ws.files[i].own()
+        for k in 0..own.len() {
+            if own[k].kind is .Impl { continue }
+            if rank_name(own[k].short.lower(), own[k].full.lower(), wanted) is .Some(score) { out.push(Match { id: DeclId { file: i, index: k }, score }) }
+        }
+    }
+    out
+}
+
+/// How well a name fits a query, 0 being best.
+priv fn rank_name(short: str, full: str, query: str) -> Option<u64> {
+    if query.is_empty() { return .Some(3) }
+    if short == query { return .Some(0) }
+    if short.starts_with(query) { return .Some(1) }
+    if short.contains(query) { return .Some(2) }
+    if full.contains(query) { return .Some(3) }
+    if is_subsequence(query, full) { .Some(4) } else { .None }
+}
+
+/// Whether the letters of `word` come in `label` in this order.
+pub fn is_subsequence(word: str, label: str) -> bool {
+    let i: u64 = 0
+    for k in 0..label.len() {
+        if i < word.len() && label.byte(k) == word.byte(i) { i += 1 }
+    }
+    i == word.len()
+}
+
+pub fn folds(ws: Workspace, file: u64) -> Vec<Fold> {
+    let .Some(c) = ws.open_code(file) else { return [] }
+    let lines = Lines.new(c.text)
+    let out: Vec<Fold> = []
+    let open: Vec<u64> = []
+    for t in c.ts {
+        if t.kind is .Text && lines.line_of(t.e) > lines.line_of(t.s) { out.push(Fold { s: t.s, e: t.e }) }
+        if t.word.opens() {
+            open.push(t.s)
+        } else if t.word.closes() && (try open.pop()).ok() is .Some(s) {
+            // The closing bracket stays in sight.
+            if lines.line_of(t.s) > lines.line_of(s) + 1 { out.push(Fold { s, e: line_start(c.text, t.s) - 1 }) }
+        }
+    }
+    let run: Option<Fold> = .None
+    for t in c.tokens {
+        if !(t.kind is .Comment | .Doc) { continue }
+        if run is .Some(r) && lines.line_of(t.s) == lines.line_of(r.e) + 1 {
+            run = .Some(Fold { e: t.s, ..r })
+        } else {
+            if run is .Some(r) && lines.line_of(r.e) > lines.line_of(r.s) { out.push(r) }
+            run = .Some(Fold { s: t.s, e: t.s, comment: true })
+        }
+    }
+    if run is .Some(r) && lines.line_of(r.e) > lines.line_of(r.s) { out.push(r) }
+    out
+}

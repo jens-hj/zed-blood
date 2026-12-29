@@ -1,0 +1,144 @@
+/// Markdown and one-line forms of declarations.
+namespace server
+
+/// A type as a reader would write it: `std.Vec<u64>` is `Vec<u64>`.
+pub fn type_text(ty: Type) -> str {
+    let out = ""
+    write_type(ty, mut out)
+    out
+}
+
+priv fn write_type(ty: Type, mut out: str) {
+    match ty.shape {
+        .Unknown => out.push("_")
+        .Path => {
+            out.push(ty.mode.prefix())
+            out.push(short_name(ty.name))
+            if ty.parts.len() > 0 { write_list("<", ty.parts, ">", mut out) }
+        }
+        .Tuple => {
+            out.push(ty.mode.prefix())
+            write_list("(", ty.parts, ")", mut out)
+        }
+        .Slice => {
+            out.push(ty.mode.prefix())
+            write_list("[", ty.parts, "]", mut out)
+        }
+        .Range => {
+            write_type(ty.parts[0], mut out)
+            out.push("..")
+        }
+        .Function => {
+            out.push(ty.mode.prefix())
+            let params = ty.params()
+            if params.len() == 1 && !(params[0].shape is .Tuple) { write_type(params[0], mut out) } else { write_list("(", params, ")", mut out) }
+            out.push(" -> ")
+            write_type(ty.result(), mut out)
+        }
+    }
+}
+
+priv fn write_list(open: str, types: [Type], close: str, mut out: str) {
+    out.push(open)
+    for i in 0..types.len() {
+        if i > 0 { out.push(", ") }
+        write_type(types[i], mut out)
+    }
+    out.push(close)
+}
+
+/// `mut `, `move `, `view ` or nothing.
+pub fn Mode.prefix(mode: Mode) -> str {
+    match mode {
+        .Plain => ""
+        .Mut => "mut "
+        .Move => "move "
+        .View => "view "
+        .Dyn => "dyn "
+    }
+}
+
+/// `mut name: T`
+pub fn param_text(p: Slot) -> str {
+    let ty = if p.ty.mode == p.mode { type_text(p.ty.with_mode(.Plain)) } else { type_text(p.ty) }
+    "${p.mode.prefix()}${p.name}${if p.name.is_empty() { "" } else { ": " }}$ty"
+}
+
+const MANY_ROWS: u64 = 40
+const LONG_LINE: u64 = 90
+
+/// A declaration's signature with its full name, wrapped when long.
+pub fn signature_text(d: Decl) -> str {
+    match d.kind {
+        .Struct => braced(d.sig, [one_line(f.text) for f in d.fields], "{}")
+        .Enum => braced(d.sig, ["${v.text}" for v in d.variants], "{\n\n}")
+        .Fn => {
+            let sig = with_full_name(d)
+            if units(sig, 0, sig.len()) <= LONG_LINE || d.params.len() == 0 { return sig }
+            let from = (sig.find(d.full) ?? 0) + d.full.len()
+            let open = std.text.find_byte_in(sig, from, sig.len(), '(')
+            if open >= sig.len() { return sig }
+            let params = std.text.join(["    ${one_line(p.text)},\n" for p in d.params], "")
+            "${sig[..open]}(\n$params)${after_parens(sig, open)}"
+        }
+        .Const | .Type => with_full_name(d)
+        _ => d.sig.clone()
+    }
+}
+
+/// The signature with the full name in the place of the short one.
+priv fn with_full_name(d: Decl) -> str {
+    let word = "${d.kind.word()} "
+    let from: u64 = 0
+    while from < d.sig.len() {
+        let at = std.text.find_from(d.sig, word, from) ?? d.sig.len()
+        if at == d.sig.len() { break }
+        let name = at + word.len()
+        let raw: u64 = if d.sig[name..].starts_with("r#") && !d.name.starts_with("r#") { 2 } else { 0 }
+        let starts = at == 0 || !is_word_byte(d.sig.byte(at - 1))
+        if starts && d.sig[name + raw..].starts_with(d.name) { return "${d.sig[..name]}${d.full}${d.sig[name + raw + d.name.len()..]}" }
+        from = name
+    }
+    d.sig.clone()
+}
+
+priv fn is_word_byte(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' }
+
+/// What follows the parentheses that open at `open`.
+priv fn after_parens(sig: str, open: u64) -> str {
+    let depth: u64 = 0
+    for i in open..sig.len() {
+        if sig.byte(i) == '(' {
+            depth += 1
+        } else if sig.byte(i) == ')' {
+            depth -= 1
+            if depth == 0 { return sig[i + 1..].clone() }
+        }
+    }
+    ""
+}
+
+/// The head of a struct or enum with its entries, one a line.
+priv fn braced(sig: str, entries: [str], none: str) -> str {
+    let end = std.text.find_byte_in(sig, 0, sig.len(), '{')
+    let out = "${sig[..end].trim_end()} "
+    if entries.len() == 0 {
+        out.push(none)
+        return out
+    }
+    out.push("{\n")
+    for e in entries[..std.num.min(entries.len(), MANY_ROWS)] {
+        out.push("    ")
+        out.push(e)
+        out.push("\n")
+    }
+    if entries.len() > MANY_ROWS { out.push("    // ${entries.len() - MANY_ROWS} more\n") }
+    out.push("}")
+    out
+}
+
+/// Code and prose as Markdown.
+pub fn markdown(source: str, doc: str) -> str { if doc.is_empty() { "```blood\n$source\n```" } else { "```blood\n$source\n```\n\n$doc" } }
+
+/// Signature and documentation as Markdown. For a library item the compiler has the latter; else `doc` is "".
+pub fn documentation(ws: Workspace, id: DeclId, doc: str) -> str { markdown(signature_text(ws.decl(id)), if doc.is_empty() { ws.decl(id).doc } else { doc }) }

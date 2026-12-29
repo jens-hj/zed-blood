@@ -6,56 +6,9 @@ pub fn complete(ws: Workspace, file: u64, at: u64, snippets: bool) -> Completion
     Completion {}
 }
 
-/// Signature and documentation as Markdown. For a library item the compiler has the latter; else `doc` is "".
-pub fn documentation(ws: Workspace, id: DeclId, doc: str) -> str {
-    let _ = doc
-    ws.decl(id).sig.clone()
-}
-
 pub fn signature_help(ws: Workspace, file: u64, at: u64) -> Option<Signature> {
     let _ = (ws.changes, file, at)
     .None
-}
-
-pub fn hover(ws: Workspace, file: u64, at: u64) -> Option<Hover> {
-    let _ = (ws.changes, file, at)
-    .None
-}
-
-pub fn definition(ws: Workspace, file: u64, at: u64) -> Vec<Place> {
-    let _ = (ws.changes, file, at)
-    []
-}
-
-pub fn type_definition(ws: Workspace, file: u64, at: u64) -> Vec<Place> {
-    let _ = (ws.changes, file, at)
-    []
-}
-
-/// Impls of a trait, layers of a service, or the bodies of one function in them.
-pub fn implementations(ws: Workspace, file: u64, at: u64) -> Vec<Place> {
-    let _ = (ws.changes, file, at)
-    []
-}
-
-pub fn highlights(ws: Workspace, file: u64, at: u64) -> Vec<Span> {
-    let _ = (ws.changes, file, at)
-    []
-}
-
-pub fn document_symbols(ws: Workspace, file: u64) -> Vec<Outline> {
-    let _ = (ws.changes, file)
-    []
-}
-
-pub fn workspace_symbols(ws: Workspace, query: str) -> Vec<Match> {
-    let _ = (ws.changes, query.len())
-    []
-}
-
-pub fn folds(ws: Workspace, file: u64) -> Vec<Fold> {
-    let _ = (ws.changes, file)
-    []
 }
 
 pub fn inlay_hints(ws: Workspace, file: u64, from: u64, to: u64, want: HintKinds) -> Vec<Hint> {
@@ -85,77 +38,4 @@ pub fn incoming_calls(ws: Workspace, id: DeclId, search: Search) -> Vec<Call> {
 pub fn outgoing_calls(ws: Workspace, id: DeclId) -> Vec<Call> {
     let _ = (ws.changes, id)
     []
-}
-
-// Uses
-
-/// A search for every use of a symbol, a few milliseconds at a time. The program may change in between: it goes on with
-/// what is there then.
-pub struct Search {
-    pub name: str
-    /// Whether it stops before every file was seen. For the loop to set.
-    pub gave_up: bool = false
-    /// Names of which our index cannot tell whether they are uses. The loop may ask the compiler where each is defined.
-    pub unsure: Vec<Place> = []
-}
-
-/// Nothing when no symbol stands there.
-pub fn Search.at(ws: Workspace, file: u64, at: u64) -> Option<Search> {
-    let _ = (ws.changes, file, at)
-    .None
-}
-
-/// Uses of a declaration, asked for in a file.
-pub fn Search.of(ws: Workspace, file: u64, id: DeclId) -> Search {
-    let _ = file
-    Search { name: ws.decl(id).short.clone() }
-}
-
-/// Goes on for a few milliseconds. False once there is nothing left to do.
-pub fn Search.step(mut search: Search, ws: Workspace) -> bool {
-    let _ = (search.gave_up, ws.changes)
-    false
-}
-
-/// Says where the compiler finds the definition of the unsure ones: one entry each, empty when it does not know.
-pub fn Search.settle(mut search: Search, ws: Workspace, defined: [Vec<Place>]) {
-    let _ = (search.gave_up, ws.changes, defined.len())
-}
-
-/// The uses to show, likely ones included. Without `declaration` the place that declares the symbol is left out.
-pub fn Search.places(search: Search, ws: Workspace, declaration: bool) -> Vec<Place> {
-    let _ = (search.gave_up, ws.changes, declaration)
-    []
-}
-
-/// What a rename would start with.
-pub struct Renamable {
-    pub s: u64
-    pub e: u64
-    pub name: str
-    /// Uses can be in any file, so that all of them have to be read before.
-    pub everywhere: bool
-}
-
-/// Or why the name has to stay.
-pub fn renamable(ws: Workspace, file: u64, at: u64) -> Result<Renamable, str> {
-    let _ = (ws.changes, file, at)
-    .Err("Nothing to rename here")
-}
-
-/// Works out the edits of a rename from a finished and settled search, and whether the new name means the same.
-pub struct Renaming {
-    pub gave_up: bool = false
-    pub outcome: Result<Vec<FileEdits>, str>
-}
-
-pub fn Renaming.new(ws: Workspace, move search: Search, to: str) -> Renaming {
-    let _ = (ws.changes, search.name.len(), to.len())
-    Renaming { outcome: .Err("Nothing to rename here") }
-}
-
-/// Goes on for a few milliseconds. False once `outcome` holds. In between the workspace is as it was.
-pub fn Renaming.step(mut work: Renaming, mut ws: Workspace) -> bool {
-    let _ = (work.gave_up, ws.changes)
-    false
 }

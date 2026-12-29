@@ -73,6 +73,12 @@ priv fn Roots.climb(mut roots: Roots, home: str) -> Root needs { std.sys.Fs } {
     if package.is_empty() { Root { dir: "$home", kind: .Loose } } else { Root { dir: package, kind: .Package } }
 }
 
+/// The directory of the program that a file is in, looked up anew.
+pub fn root_of(path: str) -> str needs { std.sys.Fs } {
+    let roots = Roots.new()
+    roots.of(path).dir
+}
+
 /// Forgets what was said about these manifests, and what followed from it.
 pub fn Roots.forget(mut roots: Roots, manifests: [str]) {
     let dirs = [dir_of(m) for m in manifests]

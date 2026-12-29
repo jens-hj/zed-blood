@@ -1,0 +1,70 @@
+namespace server.diagnostics_tests
+
+/// What was sent since the last time: of each file the lines and messages.
+priv fn sent(mut d: server.Diagnostics) -> Vec<str> {
+    let out: Vec<str> = []
+    for (path, list) in d.out {
+        let doc = server.read_json(list)
+        let all: Vec<str> = []
+        for i in 0..doc.root().len() {
+            let .Some(x) = doc.root().at(i) else { continue }
+            let line = server.json_raw_at(x, ["range", "start", "line"])
+            all.push("$line${server.json_str(x, ["message"])}")
+        }
+        out.push("$path ${std.text.join(all, "|")}")
+    }
+    d.out.clear()
+    out
+}
+
+test "nothing is sent twice, and always after an edit" {
+    let d = server.Diagnostics.new()
+    let one = "[{\"message\":\"one\"}]"
+    d.drop("/a", .Both)
+    assert sent(mut d) == []
+    d.tell("/a", one)
+    d.tell("/a", one)
+    assert sent(mut d) == ["/a one"]
+    d.find("/a", "x\ny\n", [server.Finding { s: 2, e: 3, rule: "r" }], [])
+    assert sent(mut d) == ["/a one|1"]
+    d.edited("/a", server.Edit { s: 0, e: 0, text: "\n" })
+    assert sent(mut d) == []
+    d.tell("/a", one)
+    assert sent(mut d) == ["/a one|2"]
+    d.edited("/a", server.Edit { s: 5, e: 5, text: "z" })
+    d.tell("/a", one)
+    assert sent(mut d) == ["/a one|2"]
+    d.edited("/a", server.Edit { s: 2, e: 4, text: "z" })
+    d.tell("/a", "[]")
+    assert sent(mut d) == ["/a "]
+    d.clear(.Native)
+    assert sent(mut d) == []
+}
+
+test "what was typed since the run moves its findings" {
+    let d = server.Diagnostics.new()
+    d.find("/a", "x\ny\n", [server.Finding { s: 2, e: 3, rule: "r" }], [server.Edit { s: 0, e: 1, text: "é\n\n" }])
+    assert sent(mut d) == ["/a 3"]
+}
+
+priv fn shown(raw: str) -> str {
+    let d = server.Diagnostics.new()
+    d.tell("/a", "[$raw]")
+    d.out[0].1.clone()
+}
+
+test "a message does not repeat its code" {
+    assert shown("{\"code\":\"a-b\",\"message\":\"rejected a-b: expected\",\"n\":1.50}") == "[{\"code\":\"a-b\",\"message\":\"expected\",\"n\":1.50}]"
+    assert shown("{\"message\":\"rejected by: whom\"}") == "[{\"message\":\"whom\"}]"
+    assert shown("{\"message\":\"rejected by us: no\"}") == "[{\"message\":\"rejected by us: no\"}]"
+    assert shown("{\"code\":\"missing_struct_field\",\"message\":\"a, b\"}") == "[{\"code\":\"missing_struct_field\",\"message\":\"missing struct fields: a, b\"}]"
+    assert shown("{\"code\":\"missing_struct_field\",\"message\":\"a: b\"}") == "[{\"code\":\"missing_struct_field\",\"message\":\"a: b\"}]"
+}
+
+test "only unneeded code fades" {
+    let d = server.Diagnostics.new()
+    let local = server.Finding { s: 0, e: 1, rule: "unused_local", message: "m", suggestion: "s", warning: true, exact: true }
+    d.find("/a", "xy", [local, server.Finding { s: 1, e: 2, rule: "new", fixable: true, exact: true }], [])
+    let start = "{\"start\":{\"line\":0,\"character\":"
+    assert d.out[0].1 == "[{\"range\":${start}0},\"end\":{\"line\":0,\"character\":1}},\"severity\":2,\"code\":\"unused_local\",\"source\":\"blood lint\",\"message\":\"m\\ns\",\"tags\":[1],\"data\":{\"fixable\":false}},{\"range\":${start}1},\"end\":{\"line\":0,\"character\":2}},\"severity\":4,\"code\":\"new\",\"source\":\"blood lint\",\"message\":\"\",\"data\":{\"fixable\":true}}]"
+}

@@ -1,0 +1,132 @@
+namespace server.lint_tests
+
+/// A finding as `blood lint --json` prints it, about bytes of `file` or about a whole item.
+priv fn finding(rule: str, message: str, item: str, span: Option<(str, u64, u64)>) -> server.RawFinding {
+    server.RawFinding { rule: "$rule", message: "$message", item: "$item", whole: span is .None, span: span.clone() }
+}
+
+/// What each finding covers, with a `!` if it covers nothing else.
+priv fn covered(text: str, findings: [server.RawFinding]) -> Vec<str> {
+    [
+        "${f.rule} ${text[f.s..f.e]}${if f.exact { "!" } else { "" }}"
+        for f in server.locate(findings, "/p/main.blood", "/p", text)
+    ]
+}
+
+/// From where some code starts to somewhere behind what the finding is about, as the toolchain says it.
+priv fn from(text: str, start: str, end: u64) -> Option<(str, u64, u64)> {
+    .Some(("main.blood", std.text.find(text, start) ?? 0, end))
+}
+
+test "a finding covers what it is about" {
+    let local = "namespace rec\n\npub fn main() -> u64 {\n    let unused: u64 = 1\n    let other = 2u64\n    other + 1\n}\n"
+    let unused = finding("unused_local", "local binding `unused` is never read", "rec.main", from(local, "let unused", 97))
+    assert covered(local, [unused]) == ["unused_local unused!"]
+
+    let closure = "namespace rec\n\npub fn main() -> u64 {\n    let ones = ns.map(|n: u64| {\n        1u64\n    })\n}\n"
+    let param = finding("unused_closure_param", "closure parameter `n` is never read", "rec.main", from(closure, "|n: u64|", 80))
+    assert covered(closure, [param]) == ["unused_closure_param n!"]
+
+    let needs = "namespace rec\n\npub fn main() -> u64 needs { std.sys.Env, std.sys.Stdio } { helper() }\n\n/// Runs.\n@inline\nfn helper() -> u64\n    needs { std.sys.Stdio }\n{\n    1\n}\n"
+    let helper = finding("unused_needs", "`needs { std.sys.Stdio }` is never used: no service op", "rec.helper", .None)
+    let main = finding("unused_needs", "`needs { std.sys.Env }` is never used: no service op", "rec.main", .None)
+    assert covered(needs, [helper, main]) == ["unused_needs std.sys.Stdio!", "unused_needs std.sys.Env!"]
+
+    let fails = "namespace rec\n\npub struct Odd { n: u64 }\npub struct Bad { why: str }\n\npub fn main() -> u64 fails { Odd, Bad } {\n    1\n}\n"
+    let copy = finding("unmarked_copy", "`struct` holds only values that copy", "rec.Odd", .None)
+    let raised = finding("unused_fails", "`fails { rec.Bad }` is never raised: nothing in `rec.main` fails with it", "rec.main", .None)
+    assert covered(fails, [copy, raised]) == ["unmarked_copy Odd", "unused_fails Bad!"]
+
+    let arena = "namespace rec\n\npub fn main() -> u64 {\n    provide { Arena } {\n        let t = 3u64\n        t + 1\n    }\n}\n"
+    assert covered(arena, [finding("dead_provide_arena", "dead `provide { Arena }`", "rec.main", from(arena, "provide", 102))]) == ["dead_provide_arena provide { Arena }!"]
+
+    let maybe = "namespace rec\n\ntest \"maybe\" {\n    if main() == 1 { assert true }\n}\n"
+    assert covered(maybe, [finding("conditional_assert", "", "rec.maybe", .None)]) == ["conditional_assert \"maybe\""]
+}
+
+test "an unknown rule covers the first line of its span, in the file it names" {
+    let saved = "namespace é\r\nfn f() {\r\n    match n {\r\n        _ => 1\r\n    }\r\n}\r\n"
+    let lo = std.text.find(saved, "match") ?? 0
+    let found = server.locate([
+        finding("new_rule", "", "", .Some(("a/x.blood", lo, lo + 32))), finding("new_rule", "", "", .Some(("x.blood", lo, lo + 32))),
+    ], "/p/a/x.blood", "/p", saved)
+    assert found.len() == 1
+    assert server.with_plain_breaks(saved.clone())[found[0].s..found[0].e] == "match n {"
+}
+
+const UNUSED: str = "namespace a\nfn f() {\n    let unused = 1\n    g()\n}\n"
+
+priv fn put(paths: [str]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/p")?
+    for p in paths { std.sys.write_text(p, UNUSED)? }
+}
+
+/// The files of the next run, by what the editor holds.
+priv fn next(mut l: server.Linter, now: u64) -> str needs { std.sys.Fs } {
+    if l.next(now, { _ => .Some(UNUSED) }) is .Some(c) { std.text.join(c.args, " ") } else { "" }
+}
+
+const REPORT: str = "{\"count\":1,\"findings\":[{\"rule\":\"unused_local\",\"severity\":\"warning\",\"def_name\":\"\",\"site\":{\"kind\":\"expr\"},\"span\":{\"file\":\"a.blood\",\"byte_lo\":25,\"byte_hi\":49},\"message\":\"m\",\"fixable\":false}],\"diagnostics\":[]}"
+
+test "files are collected for a while, and one just saved goes first" {
+    provide { std.sys.MemFs } {
+        put(["/p/a.blood", "/p/b.blood", "/p/c.blood"])?
+        let l = server.Linter.new()
+        l.want("/p/a.blood", false, 0)
+        l.want("/p/b.blood", false, 200)
+        assert next(mut l, 299) == "" && l.next_at() == .Some(300)
+        l.want("/p/c.blood", false, 299)
+        assert next(mut l, 300) == "lint --json /p/a.blood /p/b.blood /p/c.blood"
+        l.want("/p/b.blood", true, 400)
+        assert l.unwanted == .Some(1) && next(mut l, 400) == ""
+        assert l.finish("", 500).0.len() == 0
+        assert next(mut l, 500) == "lint --json /p/b.blood"
+        let _ = l.finish(REPORT, 600)
+        assert next(mut l, 600) == "lint --json /p/a.blood /p/c.blood"
+    }
+}
+
+test "findings go with the text they are about" {
+    provide { std.sys.MemFs } {
+        put(["/p/a.blood", "/p/b.blood"])?
+        let l = server.Linter.new()
+        for p in ["/p/a.blood", "/p/b.blood"] { l.want(p, true, 0) }
+        // Of a file with other text in the editor there is nothing to say.
+        let command = l.next(0) { p => .Some(if p == "/p/a.blood" { UNUSED } else { "" }) }
+        assert command is .Some(c) && c.args == ["lint", "--json", "/p/a.blood"] && c.dir == "/p"
+        l.edited("/p/a.blood", server.Edit { s: 0, e: 0, text: "\n" })
+        let (accepted, _) = l.finish(REPORT, 10)
+        assert accepted.len() == 1 && accepted[0].text == UNUSED && accepted[0].edits.len() == 1
+        assert UNUSED[accepted[0].findings[0].s..accepted[0].findings[0].e] == "unused"
+        // Written while the run went on.
+        l.want("/p/a.blood", true, 20)
+        assert next(mut l, 20) != ""
+        std.sys.write_text("/p/a.blood", "")?
+        assert l.finish(REPORT, 30).0.is_empty()
+    }
+}
+
+test "a fix says what it came to" {
+    provide { std.sys.MemFs } {
+        put(["/p/a.blood"])?
+        let l = server.Linter.new()
+        l.want("/p/a.blood", false, 0)
+        assert next(mut l, 300) != ""
+        l.fix("/p/a.blood", 7, 310)
+        assert l.unwanted == .Some(1)
+        let _ = l.finish("", 320)
+        assert next(mut l, 320) == "lint --json --fix /p/a.blood"
+        let (accepted, fixed) = l.finish("{\"ok\":true,\"lint\":$REPORT}", 330)
+        assert accepted.len() == 1
+        assert fixed is .Some(f) && f.ticket == 7 && f.findings == .Some(1)
+        assert next(mut l, 330) == "lint --json /p/a.blood"
+        l.fix("/p/a.blood", 8, 340)
+        let _ = l.finish("", 350)
+        assert next(mut l, 350) != ""
+        let (_, refused) = l.finish("{\"stage\":\"check\",\"ok\":false,\"diagnostics\":[\"[check] rejected x: y\\n --> z\"]}", 360)
+        assert refused is .Some(f) && f.findings is .None && f.reason == "[check] rejected x: y"
+        l.stop()
+        l.want("/p/a.blood", true, 400)
+        assert next(mut l, 9999) == ""
+    }
+}

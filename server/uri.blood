@@ -1,0 +1,70 @@
+/// Paths and the URIs that the editor calls them by. Paths have slashes here on every system.
+namespace server
+
+const FILE: str = "file://"
+
+/// The path a URI means, or the URI itself when it is not about a file.
+pub fn path_of(uri: str) -> str {
+    if !uri.starts_with(FILE) { return "$uri" }
+    let rest: view str = uri[FILE.len()..]
+    if rest.starts_with("localhost/") { rest = rest["localhost".len()..] }
+    if !rest.starts_with("/") { return "$uri" }
+    let .Some(path) = decoded(rest) else { return "$uri" }
+    // `/C:/code` is `C:/code`.
+    if is_windows() && path.len() > 2 && path.byte(2) == ':' { path[1..].clone() } else { path }
+}
+
+/// The other way around.
+pub fn uri_of(path: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str(FILE)
+    if !path.starts_with("/") { out.push_str("/") }
+    let bytes: [u8] = path
+    for b in bytes {
+        if is_plain(b) { out.push_byte(b) } else {
+            out.push_byte('%')
+            out.push_byte(hex_digit(b >> 4))
+            out.push_byte(hex_digit(b & 15))
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+/// A path as the system or the toolchain writes it, with slashes.
+pub fn with_slashes(path: str) -> str { if is_windows() { path.replace("\\", "/") } else { "$path" } }
+
+pub fn is_windows() -> bool { std.path.host_flavor() is .Windows }
+
+/// Whether a byte stands for itself in the path of a URL.
+priv fn is_plain(b: u8) -> bool {
+    match b {
+        '"' | '#' | '%' | '<' | '>' | '?' | '[' | '\\' | ']' | '^' | '`' | '{' | '|' | '}' | '~' => false
+        _ => b > ' ' && b < 0x7F
+    }
+}
+
+priv fn hex_digit(n: u8) -> u8 { if n < 10 { '0' + n } else { 'A' + (n - 10) } }
+
+priv fn hex_value(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    let low = b | 32
+    if low >= 'a' && low <= 'f' { .Some(low - 'a' + 10) } else { .None }
+}
+
+/// Nothing when it holds an encoded slash, which no path can have.
+priv fn decoded(text: str) -> Option<str> {
+    let bytes: [u8] = text
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == '%' && i + 2 < bytes.len() && hex_value(bytes[i + 1]) is .Some(high) && hex_value(bytes[i + 2]) is .Some(low) {
+            b = high * 16 + low
+            if b == '/' { return .None }
+            i += 2
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    .Some(std.bytes.Bytes.into_str_lossy(move out))
+}

@@ -56,7 +56,7 @@ export function format(text, unit = '    ') {
         for (let j = i; all[j]?.k === 'p' && all[j].t in CLOSE && lineIs(all[j], l); j++) n--
         if (n < 0) return null
         const open = stack[n]
-        next[l] = open.hangs ? old[l] + next[open.line] - old[open.line] : next[open.line]
+        next[l] = open.hangs ? Math.max(0, old[l] + next[open.line] - old[open.line]) : next[open.line]
         statement = open.statement
       } else {
         const carries = prev && code && !(top && (top.at === prev || top.arrow === prev)) && (continues(prev, code) || (code.k === 'id' && CLAUSE.has(code.t)) || prev.t === '=>' || (prev.t === '=' && prev.k === 'p') || (code.k === 'p' && ('|&^%'.includes(code.t) || code.t === '->'))) && !/^\.[A-Z]?$/.test(variantStart(all, code))

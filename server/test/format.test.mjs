@@ -17,6 +17,7 @@ check('a body after a wrapped header', 'fn f(\n    a: u64,\n) -> u64\n    needs 
 check('closures passed to calls', 'fn f() {\n    v.row("a", Box {\n    w: 1,\n    }) { mut v =>\n    v.text("b")\n    }\n}\n', 'fn f() {\n    v.row("a", Box {\n        w: 1,\n    }) { mut v =>\n        v.text("b")\n    }\n}\n')
 check('match arms that start with a dot', 'fn f() {\n    match s {\n    .Open => 1\n    .Paid(at) => {\n    at\n    }\n    }\n}\n', 'fn f() {\n    match s {\n        .Open => 1\n        .Paid(at) => {\n            at\n        }\n    }\n}\n')
 
+check('a closer left of where its line was', '        g(a,\n  )\n', 'g(a,\n)\n')
 test('refuses unbalanced code', () => assert.equal(format('fn f( {\n'), null))
 test('an empty file stays empty', () => assert.equal(format(''), ''))
 
